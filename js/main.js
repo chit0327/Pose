@@ -1038,12 +1038,15 @@ function toast(msg, ms = 2200) {
 }
 function setStatus(s) { $('status').textContent = s; }
 
-function closeSheets() { document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden')); }
+function closeSheets() {
+  document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden'));
+  document.body.classList.remove('sheet-open');
+}
 function toggleSheet(id) {
   const el = $(id);
   const open = el.classList.contains('hidden');
   closeSheets();
-  if (open) el.classList.remove('hidden');
+  if (open) { el.classList.remove('hidden'); document.body.classList.add('sheet-open'); }
 }
 document.querySelectorAll('[data-close]').forEach(b => { b.onclick = closeSheets; });
 

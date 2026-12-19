@@ -4,7 +4,7 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
   overscroll-behavior: none;
 }
-button { font: inherit; color: inherit; }
+button { font: inherit; color: inherit; touch-action: manipulation; }
 .hidden { display: none !important; }
 
 #stage { position: fixed; inset: 0; touch-action: none; z-index: 1; }
@@ -173,3 +173,21 @@ hr { border: 0; border-top: 1px solid #fff1; margin: 14px 0; }
 .seg button.on { border-color: #4fc3ff; background: #1f3a4a; }
 #refControls .view-grid { margin-top: 12px; }
 #refSheet:not(.world) .world-only { display: none; }
+
+/* ---------- iPad／大螢幕 ---------- */
+@media (min-width: 800px) {
+  #pip { width: 28vw; max-width: 340px; transition: width 0.2s, right 0.25s; }
+  #pip.big { width: 50vw; max-width: 640px; }
+  /* 面板打開時，相機預覽移到面板左邊，不會被擋住 */
+  body.sheet-open #pip { right: 404px; }
+  #toolbar {
+    left: 50%; right: auto; transform: translateX(-50%); width: min(760px, calc(100vw - 24px));
+    bottom: calc(env(safe-area-inset-bottom) + 12px); border-radius: 18px; border: 1px solid #fff1;
+    padding: 8px 10px;
+  }
+  #toolbar button { font-size: 12px; padding: 8px 4px; }
+  #toolbar button .ic { font-size: 24px; }
+  .sheet { bottom: calc(env(safe-area-inset-bottom) + 96px); max-height: calc(100vh - 160px); }
+  .float-btn { font-size: 15px; padding: 10px 16px; }
+  .float-btn.second { top: calc(env(safe-area-inset-top) + 100px); }
+}
