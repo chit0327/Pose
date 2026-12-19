@@ -24,6 +24,23 @@
   <img id="refImg" class="hidden" alt="">
   <div id="stage"></div>
   <div id="refTouch" class="hidden"></div>
+  <!-- 手動調整：關節圓圈 -->
+  <div id="handles" class="hidden"></div>
+  <div id="editBar" class="hidden">
+    <div class="eb-row">
+      <span id="editLabel" class="eb-label">點選圓圈選擇關節</span>
+      <button id="btnUndo" title="復原" disabled>↶</button>
+      <button id="btnRedo" title="重做" disabled>↷</button>
+      <button id="btnEditDone" class="eb-done">完成</button>
+    </div>
+    <div class="eb-row" id="twistRow">
+      <span class="eb-sub">扭轉</span>
+      <input type="range" id="twistRange" min="-180" max="180" step="1" value="0">
+      <span id="twistVal" class="eb-val">0°</span>
+    </div>
+    <div class="eb-sub" id="gestureTitle">手勢</div>
+    <div class="eb-gestures" id="gestureRow"></div>
+  </div>
   <div id="refEditBar" class="hidden">
     <span>拖曳移動照片 · 雙指縮放／旋轉</span>
     <button id="btnRefDone">完成</button>
@@ -70,6 +87,7 @@
     <button id="btnSave"><span class="ic">💾</span><span>存姿勢</span></button>
     <button id="btnGallery"><span class="ic">📚</span><span>姿勢庫</span></button>
     <button id="btnShot"><span class="ic">📸</span><span>截圖</span></button>
+    <button id="btnEdit"><span class="ic">✋</span><span>調整</span></button>
     <button id="btnSettings"><span class="ic">⚙️</span><span>設定</span></button>
   </nav>
   <input id="fileInput" type="file" accept="image/*" hidden>

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
+import { createEditor } from './editor.js';
 import { Mannequin, PRESETS, MATERIALS, HEAD, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -513,6 +514,7 @@ function stopCamera() {
 
 function setFrozen(on) {
   frozen = on;
+  if (!on && editor?.active) editor.setActive(false); // 繼續偵測時離開手動調整
   resetStill();
   if (typeof showRewind === 'function') showRewind(on && !!stream);
   const b = $('btnFreeze');
@@ -1219,6 +1221,19 @@ applyBg();
 updateLight();
 setView('front', false);
 
+// ---------- 手動調整姿勢 ----------
+var editor = createEditor({
+  camera, renderer, controls, mannequin, toast,
+  getPose: () => smoothPose,
+  setPose: arr => { smoothPose = arr; mannequin.update(smoothPose); },
+  beforeEnter: () => {
+    if (stream && !frozen) setFrozen(true);
+    closeSheets();
+    showRewind(false);
+    toast('點圓圈後拖曳來調整；拖曳空白處旋轉視角', 3000);
+  },
+});
+
 // ---------- 主迴圈 ----------
 function loop(now) {
   detectFrame(now);
@@ -1227,6 +1242,7 @@ function loop(now) {
   updateClipping();
   updateHorizon();
   renderer.render(scene, camera);
+  editor.update();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

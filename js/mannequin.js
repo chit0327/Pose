@@ -88,6 +88,42 @@ export function defaultHand(side) {
   return { basis: null, dirs: fingers };
 }
 
+// 手勢預設（手掌局部座標的手指方向）
+export const GESTURES = {
+  relaxed: '放鬆', fist: '握拳', open: '張開', point: '食指', peace: '比 YA', thumbsUp: '讚', ok: 'OK',
+};
+export function handGesture(side, name) {
+  if (name === 'relaxed' || !GESTURES[name]) return defaultHand(side);
+  const pz = side === 'l' ? 1 : -1;
+  const d2r = THREE.MathUtils.degToRad;
+  const dir = (x, y, z) => { const v = new THREE.Vector3(x, y, z).normalize(); return [v.x, v.y, v.z]; };
+  // 四指：每節的累積彎曲角度
+  const curlDirs = (spread, c) => {
+    let acc = 0;
+    return c.map(a => { acc += a; return dir(spread, Math.cos(d2r(acc)), pz * Math.sin(d2r(acc))); });
+  };
+  const OPEN = [4, 4, 3], FIST = [88, 100, 72], HALF = [40, 45, 35];
+  const thumbOpen = [dir(0.85, 0.45, pz * 0.25), dir(0.75, 0.65, pz * 0.1), dir(0.65, 0.75, 0)];
+  const thumbFist = [dir(0.55, 0.55, pz * 0.6), dir(-0.1, 0.55, pz * 0.8), dir(-0.6, 0.25, pz * 0.75)];
+  const thumbUp = [dir(0.6, 0.6, pz * 0.35), dir(0.85, 0.5, pz * 0.05), dir(0.9, 0.4, -pz * 0.05)];
+  const spreadOpen = [0.2, 0.02, -0.16, -0.32], spreadClosed = [0.05, 0, -0.04, -0.08];
+  const fingers = (states, spread) => states.map((st, i) => curlDirs(spread[i], st));
+  let thumb, four;
+  switch (name) {
+    case 'fist': thumb = thumbFist; four = fingers([FIST, FIST, FIST, FIST], spreadClosed); break;
+    case 'open': thumb = thumbOpen; four = fingers([OPEN, OPEN, OPEN, OPEN], spreadOpen); break;
+    case 'point': thumb = thumbFist; four = fingers([OPEN, FIST, FIST, FIST], spreadClosed); break;
+    case 'peace': thumb = thumbFist; four = fingers([OPEN, OPEN, FIST, FIST], [0.16, -0.1, -0.04, -0.08]); break;
+    case 'thumbsUp': thumb = thumbUp; four = fingers([FIST, FIST, FIST, FIST], spreadClosed); break;
+    case 'ok':
+      thumb = [dir(0.6, 0.6, pz * 0.5), dir(0.25, 0.8, pz * 0.55), dir(-0.1, 0.8, pz * 0.6)];
+      four = fingers([HALF, OPEN, OPEN, OPEN], [0.08, 0.02, -0.16, -0.32]);
+      four[0] = curlDirs(0.08, [45, 60, 40]);
+      break;
+  }
+  return { basis: null, dirs: [thumb, ...four] };
+}
+
 // 預設站姿（以髖部為原點，Y 向上，Z 朝向觀者，X 為人物左側）
 export function defaultPose() {
   const p = Array.from({ length: 33 }, () => [0, 0.62, 0.1]);

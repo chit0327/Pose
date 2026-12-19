@@ -209,3 +209,33 @@ hr { border: 0; border-top: 1px solid #fff1; margin: 14px 0; }
   display: flex; align-items: center; justify-content: center;
   -webkit-mask: radial-gradient(circle, transparent 60%, #000 61%); mask: radial-gradient(circle, transparent 60%, #000 61%);
 }
+
+/* ---------- 手動調整 ---------- */
+#handles { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
+.handle {
+  position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border-radius: 50%;
+  border: 3px solid #3ff0e6; background: #3ff0e61f; pointer-events: auto; touch-action: none;
+  box-shadow: 0 0 6px #0006; cursor: grab;
+}
+.handle::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; } /* 擴大觸控範圍 */
+.handle.root { width: 44px; height: 44px; left: -22px; top: -22px; border-style: dashed; }
+.handle.sel { background: #3ff0e6aa; border-color: #fff; }
+#editBar {
+  position: fixed; z-index: 7; left: 50%; transform: translateX(-50%);
+  bottom: calc(env(safe-area-inset-bottom) + 72px); width: min(560px, calc(100vw - 16px));
+  background: #15171bf2; border: 1px solid #fff2; border-radius: 14px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 6px; font-size: 13px;
+}
+@media (min-width: 800px) { #editBar { bottom: calc(env(safe-area-inset-bottom) + 100px); } }
+.eb-row { display: flex; align-items: center; gap: 8px; }
+.eb-label { flex: 1; font-weight: 600; color: #3ff0e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eb-row button { border: 0; background: #2b2e35; border-radius: 8px; min-width: 40px; height: 34px; font-size: 18px; }
+.eb-row button:disabled { opacity: 0.35; }
+.eb-row .eb-done { background: #3ff0e6; color: #111; font-size: 14px; font-weight: 700; padding: 0 14px; }
+.eb-row input[type=range] { flex: 1; accent-color: #3ff0e6; height: 28px; }
+#twistRow.disabled { opacity: 0.35; pointer-events: none; }
+.eb-sub { opacity: 0.7; white-space: nowrap; }
+.eb-val { min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
+.eb-gestures { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.eb-gestures button { flex: none; border: 0; background: #2b2e35; border-radius: 16px; padding: 6px 12px; font-size: 13px; }
+.eb-gestures button:active { background: #3a3e47; }
