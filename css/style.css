@@ -91,7 +91,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 #flash.on { opacity: 0.8; transition: none; }
 
 #toast {
-  position: fixed; z-index: 30; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 90px);
+  position: fixed; z-index: 30; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 140px);
   transform: translateX(-50%); background: #000c; padding: 8px 14px; border-radius: 20px; font-size: 14px;
   opacity: 0; transition: opacity 0.3s; pointer-events: none; max-width: 90vw; text-align: center;
 }
@@ -190,4 +190,22 @@ hr { border: 0; border-top: 1px solid #fff1; margin: 14px 0; }
   .sheet { bottom: calc(env(safe-area-inset-bottom) + 96px); max-height: calc(100vh - 160px); }
   .float-btn { font-size: 15px; padding: 10px 16px; }
   .float-btn.second { top: calc(env(safe-area-inset-top) + 100px); }
+}
+
+#rewind {
+  position: fixed; z-index: 7; left: 50%; transform: translateX(-50%);
+  bottom: calc(env(safe-area-inset-bottom) + 76px); width: min(560px, calc(100vw - 20px));
+  display: flex; align-items: center; gap: 10px;
+  background: #15171bee; border: 1px solid #fff2; border-radius: 14px; padding: 8px 12px; font-size: 13px;
+}
+#rewind input { flex: 1; accent-color: #e0a24a; height: 28px; }
+#rewind .rw-title { font-weight: 700; color: #e0a24a; }
+#rewindLabel { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+@media (min-width: 800px) { #rewind { bottom: calc(env(safe-area-inset-bottom) + 100px); } }
+#stillRing {
+  position: fixed; z-index: 20; left: 50%; top: 40%; transform: translate(-50%, -50%);
+  width: 34vmin; height: 34vmin; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(#4fc3ff calc(var(--p, 0) * 1%), #fff2 0);
+  display: flex; align-items: center; justify-content: center;
+  -webkit-mask: radial-gradient(circle, transparent 60%, #000 61%); mask: radial-gradient(circle, transparent 60%, #000 61%);
 }

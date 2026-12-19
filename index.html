@@ -44,6 +44,14 @@
   </div>
 
   <div id="countdown" class="hidden"></div>
+  <div id="stillRing" class="hidden"><span></span></div>
+
+  <!-- 凍結後回放：拖曳選回之前的姿勢 -->
+  <div id="rewind" class="hidden">
+    <span class="rw-title">回放</span>
+    <input type="range" id="rewindRange" min="0" max="100" step="1" value="100">
+    <span id="rewindLabel">現在</span>
+  </div>
   <div id="flash"></div>
   <div id="toast"></div>
 
@@ -82,7 +90,14 @@
         <input type="range" id="optSmooth" min="0" max="0.9" step="0.05" value="0.55">
       </label>
       <label class="row">倒數秒數
-        <select id="optTimer"><option value="3">3 秒</option><option value="5" selected>5 秒</option><option value="10">10 秒</option></select>
+        <select id="optTimer">
+          <option value="3">3 秒</option><option value="5" selected>5 秒</option><option value="10">10 秒</option>
+          <option value="15">15 秒</option><option value="20">20 秒</option><option value="30">30 秒</option>
+        </select>
+      </label>
+      <label class="row check"><input type="checkbox" id="optStill"> 靜止自動凍結：動過之後保持不動就自動凍結（不用回去按手機）</label>
+      <label class="row">靜止多久才凍結 <span id="valStill"></span>
+        <input type="range" id="optStillSec" min="1" max="5" step="0.5" value="2">
       </label>
       <hr>
       <label class="row">光源方向 <span id="valLightAz"></span>

@@ -12,7 +12,7 @@ const $ = id => document.getElementById(id);
 // ---------- 設定（存在 localStorage） ----------
 const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
-  preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5,
+  preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
   skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
@@ -478,6 +478,7 @@ async function startCamera() {
     return;
   }
   video.srcObject = stream;
+  poseHistory = [];
   await video.play().catch(() => {});
   photo.classList.add('hidden');
   video.classList.remove('hidden');
@@ -506,10 +507,14 @@ function stopCamera() {
   $('btnCamera').classList.remove('on');
   ['btnFlip', 'btnFreeze', 'btnTimer'].forEach(id => { $(id).disabled = true; });
   lastVideoTime = -1;
+  $('rewind').classList.add('hidden');
+  resetStill();
 }
 
 function setFrozen(on) {
   frozen = on;
+  resetStill();
+  if (typeof showRewind === 'function') showRewind(on && !!stream);
   const b = $('btnFreeze');
   b.classList.toggle('on', on);
   b.querySelector('.ic').textContent = on ? '▶️' : '⏸';
@@ -570,8 +575,71 @@ function detectFrame(now) {
       setStatus(`手指特寫中 · ${fps.toFixed(0)} fps`);
       return;
     }
-    setStatus(ok ? `偵測中 · ${fps.toFixed(0)} fps` : '找不到人物，請讓身體進入畫面');
+    if (ok) { recordHistory(now); checkStill(now); }
+    if (!frozen) setStatus(ok ? `偵測中 · ${fps.toFixed(0)} fps` : '找不到人物，請讓身體進入畫面');
   }
+}
+
+// ---------- 姿勢回放（保留最近 20 秒） ----------
+const HISTORY_MS = 20000;
+let poseHistory = [];
+function recordHistory(now) {
+  poseHistory.push({ t: now, pose: mannequin.serialize(), hands: mannequin.serializeHands() });
+  while (poseHistory.length && now - poseHistory[0].t > HISTORY_MS) poseHistory.shift();
+}
+function showRewind(on) {
+  const el = $('rewind');
+  if (!on || poseHistory.length < 2) { el.classList.add('hidden'); return; }
+  const r = $('rewindRange');
+  r.max = poseHistory.length - 1;
+  r.value = poseHistory.length - 1;
+  $('rewindLabel').textContent = '現在';
+  el.classList.remove('hidden');
+}
+$('rewindRange').addEventListener('input', e => {
+  const i = +e.target.value;
+  const h = poseHistory[i];
+  if (!h) return;
+  applyPose(h.pose, h.hands);
+  const dt = (poseHistory[poseHistory.length - 1].t - h.t) / 1000;
+  $('rewindLabel').textContent = dt < 0.05 ? '現在' : `-${dt.toFixed(1)} 秒`;
+});
+
+// ---------- 靜止自動凍結 ----------
+// 關鍵關節（頭、手腕、手肘、膝蓋、腳踝）移動超過門檻就重新計時；動過之後保持靜止 N 秒才凍結
+const STILL_JOINTS = [0, 13, 14, 15, 16, 25, 26, 27, 28];
+const STILL_EPS = 0.06; // 公尺
+let still = { anchor: null, since: 0, moved: false };
+function resetStill() { still = { anchor: null, since: 0, moved: false }; $('stillRing').classList.add('hidden'); }
+function checkStill(now) {
+  const ring = $('stillRing');
+  if (!settings.autoStill || timerRunning) { ring.classList.add('hidden'); return; }
+  const cur = STILL_JOINTS.map(i => smoothPose[i].clone());
+  if (!still.anchor) { still.anchor = cur; still.since = now; return; }
+  const disp = Math.max(...cur.map((v, k) => v.distanceTo(still.anchor[k])));
+  if (disp > STILL_EPS) {
+    still.anchor = cur; still.since = now;
+    if (disp > STILL_EPS * 2) still.moved = true;
+    ring.classList.add('hidden');
+    return;
+  }
+  if (!still.moved) return;
+  const p = (now - still.since) / (settings.stillSec * 1000);
+  // 靜止超過一半時間才顯示進度圈，避免一直閃
+  if (p > 0.35) { ring.classList.remove('hidden'); ring.style.setProperty('--p', Math.min(100, p * 100).toFixed(0)); }
+  if (p >= 1) {
+    ring.classList.add('hidden');
+    freezeWithEffect('偵測到你保持靜止，已自動凍結');
+  }
+}
+
+function freezeWithEffect(msg) {
+  beep(1320, 0.3);
+  setFrozen(true);
+  const f = $('flash');
+  f.classList.add('on');
+  requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on')));
+  toast(msg + '　可在下方「回放」選回之前的姿勢', 3500);
 }
 
 // ---------- 照片 ----------
@@ -626,25 +694,30 @@ function beep(freq = 880, dur = 0.12) {
     o.start(); o.stop(audioCtx.currentTime + dur);
   } catch { /* 無音效也沒關係 */ }
 }
+let timerToken = 0;
 async function runTimer() {
-  if (!stream || timerRunning) return;
+  if (!stream) return;
+  const el = $('countdown');
+  if (timerRunning) { // 再按一次＝取消倒數
+    timerToken++; timerRunning = false;
+    el.classList.add('hidden');
+    toast('已取消倒數');
+    return;
+  }
+  const token = ++timerToken;
   timerRunning = true;
   setFrozen(false);
-  const el = $('countdown');
   el.classList.remove('hidden');
   for (let n = settings.timer; n > 0; n--) {
     el.textContent = n;
-    beep(660);
+    // 最後 3 秒用較高的提示音
+    beep(n <= 3 ? 880 : 660);
     await new Promise(r => setTimeout(r, 1000));
+    if (token !== timerToken) return;
   }
   el.classList.add('hidden');
-  beep(1320, 0.3);
-  setFrozen(true);
-  const f = $('flash');
-  f.classList.add('on');
-  requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on')));
-  toast('姿勢已凍結！可以旋轉視角或按「存姿勢」');
   timerRunning = false;
+  freezeWithEffect('姿勢已凍結！');
 }
 
 // ---------- 姿勢庫 ----------
@@ -707,6 +780,7 @@ function renderGallery() {
     };
     d.onclick = () => {
       if (stream) setFrozen(true);
+      showRewind(false);
       applyPose(item.pose, item.hands);
       setView('front');
       closeSheets();
@@ -1064,7 +1138,7 @@ $('btnExport').onclick = exportGallery;
 $('btnImport').onclick = () => $('importInput').click();
 $('importInput').onchange = e => { const f = e.target.files[0]; if (f) importGallery(f); e.target.value = ''; };
 $('pipToggle').onclick = () => pip.classList.toggle('big');
-$('btnReset').onclick = () => { if (stream) setFrozen(true); applyPose(defaultPose()); setView('front'); toast('已重設為站姿'); };
+$('btnReset').onclick = () => { if (stream) setFrozen(true); showRewind(false); applyPose(defaultPose()); setView('front'); toast('已重設為站姿'); };
 document.querySelectorAll('#viewSheet [data-view]').forEach(b => { b.onclick = () => setView(b.dataset.view); });
 document.querySelectorAll('#focusChips [data-focus]').forEach(b => { b.onclick = () => focusPart(b.dataset.focus); });
 $('btnView').onclick = () => { renderCams(); toggleSheet('viewSheet'); };
@@ -1108,6 +1182,8 @@ bindSetting('optMaterial', 'material', v => mannequin.setMaterial(v));
 bindSetting('optGuides', 'guides', v => mannequin.setGuides(v), { type: 'checked' });
 bindSetting('optMirror', 'mirror', v => mannequin.setMirror(v), { type: 'checked' });
 bindSetting('optSmooth', 'smooth', null, { label: 'valSmooth', fmt: v => Math.round(v * 100) + '%' });
+bindSetting('optStill', 'autoStill', v => { resetStill(); if (v) toast(`動起來擺好姿勢，靜止 ${settings.stillSec} 秒就會自動凍結`); }, { type: 'checked' });
+bindSetting('optStillSec', 'stillSec', null, { label: 'valStill', fmt: v => v + ' 秒' });
 bindSetting('optTimer', 'timer', v => { $('timerLabel').textContent = `倒數 ${v}s`; }, { type: 'number' });
 bindSetting('optLightAz', 'lightAz', updateLight, { label: 'valLightAz', fmt: v => v + '°' });
 bindSetting('optLightEl', 'lightEl', updateLight, { label: 'valLightEl', fmt: v => v + '°' });
