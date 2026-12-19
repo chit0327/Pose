@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
-import { Mannequin, PRESETS, MATERIALS, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
+import { Mannequin, PRESETS, MATERIALS, HEAD, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const HAND_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
@@ -13,7 +13,7 @@ const $ = id => document.getElementById(id);
 const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5,
-  lightAz: 35, lightEl: 50, fov: 35, shadow: true, grid: true, bg: '#2a2d33',
+  lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
   skeleton: true, onlyVisible: true, model: 'full', hands: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -28,7 +28,10 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(settings.fov, 1, 0.05, 100);
+// 透視值 0–100 → 視角（0＝接近正交、50＝標準、100＝超廣角）
+const DEFAULT_PERSP = 50;
+const perspToFov = p => 1 + 119 * Math.pow(Math.min(100, Math.max(0, p)) / 100, 1.8);
+const camera = new THREE.PerspectiveCamera(perspToFov(settings.persp), 1, 0.05, 100);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.1;
@@ -48,10 +51,22 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.ShadowM
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
-const grid = new THREE.GridHelper(10, 40, 0x888888, 0x555555);
-grid.material.transparent = true;
-grid.material.opacity = 0.35;
-scene.add(grid);
+// 網格：每一格＝一個頭高
+function makeGrid(cells, color) {
+  const g = new THREE.GridHelper(cells * HEAD, cells, color, color);
+  g.material.transparent = true;
+  g.material.opacity = 0.35;
+  g.material.depthWrite = false;
+  return g;
+}
+const grid = makeGrid(40, 0x777777);           // XZ 地面
+const gridXY = makeGrid(16, 0x4fc3ff);          // XY 正面
+gridXY.rotation.x = Math.PI / 2;
+gridXY.position.y = 8 * HEAD;
+const gridYZ = makeGrid(16, 0xff9f4f);          // YZ 側面
+gridYZ.rotation.z = Math.PI / 2;
+gridYZ.position.y = 8 * HEAD;
+scene.add(grid, gridXY, gridYZ);
 
 const mannequin = new Mannequin(scene);
 
@@ -70,38 +85,193 @@ function applyBg() {
   document.body.style.background = settings.bg;
   const light = new THREE.Color(settings.bg).getHSL({}).l > 0.5;
   grid.material.color.set(light ? 0x999999 : 0x777777);
+  grid.material.opacity = light ? 0.5 : 0.35;
 }
 
 // ---------- 視角 ----------
-function setView(name) {
-  // 依目前姿勢的包圍球自動取景
-  const box = new THREE.Box3().setFromObject(mannequin.root);
-  const sphere = box.getBoundingSphere(new THREE.Sphere());
-  const t = sphere.center.clone();
+let camAnim = null;
+function animateCamera(pos, target, dur = 450) {
+  camAnim = {
+    p0: camera.position.clone(), t0: controls.target.clone(),
+    p1: pos.clone(), t1: target.clone(), start: performance.now(), dur,
+  };
+}
+function stepCameraAnim(now) {
+  if (!camAnim) return;
+  const k = Math.min(1, (now - camAnim.start) / camAnim.dur);
+  const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+  camera.position.lerpVectors(camAnim.p0, camAnim.p1, e);
+  controls.target.lerpVectors(camAnim.t0, camAnim.t1, e);
+  if (k >= 1) camAnim = null;
+}
+controls.addEventListener('start', () => { camAnim = null; });
+
+// 讓相機看著某個包圍球，dir＝相機相對目標的方向
+function frameSphere(sphere, dir, { fill = 0.92, animate = true } = {}) {
   const vfov = THREE.MathUtils.degToRad(camera.fov);
   const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
-  const d = (sphere.radius / Math.sin(Math.min(vfov, hfov) / 2)) * 0.92;
-  const dir = {
-    front: [0, 0, 1], side: [1, 0, 0], back: [0, 0, -1],
-    top: [0.35, 1.6, 0.9], low: [0.15, -0.3, 1],
-  }[name] || [0, 0, 1];
-  const v = new THREE.Vector3(...dir).normalize().multiplyScalar(d);
-  // 底部工具列會遮住畫面下方，目標點稍微往下移讓人偶置中於可視區
-  t.y -= sphere.radius * 0.06;
-  camera.position.copy(t).add(v);
-  if (camera.position.y < 0.03) camera.position.y = 0.03;
-  controls.target.copy(t);
-  controls.update();
+  const d = (sphere.radius / Math.sin(Math.min(vfov, hfov) / 2)) * fill;
+  const t = sphere.center.clone();
+  const pos = t.clone().addScaledVector(dir.clone().normalize(), d);
+  if (pos.y < 0.03) pos.y = 0.03;
+  if (animate) animateCamera(pos, t);
+  else { camAnim = null; camera.position.copy(pos); controls.target.copy(t); controls.update(); }
 }
 
-function setFov(fov) {
+function bodySphere() {
+  const box = new THREE.Box3().setFromObject(mannequin.root);
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  // 底部工具列會遮住畫面下方，目標點稍微往下移讓人偶置中於可視區
+  sphere.center.y -= sphere.radius * 0.06;
+  return sphere;
+}
+
+function setView(name, animate = true) {
+  const side = mannequin.mirror ? -1 : 1; // 鏡像時人物的左側在 -X
+  const dir = {
+    front: [0, 0, 1], back: [0, 0, -1],
+    left: [side, 0, 0], right: [-side, 0, 0], side: [side, 0, 0],
+    top: [0.25, 1.6, 0.75], low: [0.12, -0.28, 1],
+  }[name] || [0, 0, 1];
+  frameSphere(bodySphere(), new THREE.Vector3(...dir), { animate });
+}
+
+const FOCUS_PARTS = {
+  head: ['head', 'neck'],
+  upper: ['head', 'chest', 'abdomen', 'lUpperArm', 'rUpperArm', 'lForearm', 'rForearm'],
+  lower: ['pelvis', 'lThigh', 'rThigh', 'lShin', 'rShin', 'lFoot', 'rFoot'],
+  lHand: ['lHand', 'lWrJ', /^lF\d\d$/],
+  rHand: ['rHand', 'rWrJ', /^rF\d\d$/],
+  lFoot: ['lFoot', 'lAnkJ'],
+  rFoot: ['rFoot', 'rAnkJ'],
+};
+function focusPart(key) {
+  let dir = camera.position.clone().sub(controls.target);
+  if (key === 'all') { frameSphere(bodySphere(), dir); return; }
+  const box = new THREE.Box3();
+  for (const [name, mesh] of Object.entries(mannequin.parts)) {
+    if (FOCUS_PARTS[key].some(m => (m instanceof RegExp ? m.test(name) : m === name))) box.expandByObject(mesh);
+  }
+  if (box.isEmpty()) return;
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  sphere.radius = Math.max(sphere.radius, 0.06);
+  // 手腳等部位：從部位所在的外側看過去，避免被身體擋住
+  if (key !== 'head' && key !== 'upper' && key !== 'lower') {
+    const torso = new THREE.Box3().setFromObject(mannequin.parts.chest).getCenter(new THREE.Vector3());
+    const out = sphere.center.clone().sub(torso).setY(0);
+    if (out.lengthSq() > 1e-6) {
+      const cur = dir.clone().normalize();
+      dir = out.normalize().add(cur.multiplyScalar(0.7));
+    }
+  }
+  frameSphere(sphere, dir, { fill: 1.15 });
+}
+
+// 透視：改變視角時同時調整距離，讓人偶在畫面中的大小不變
+function setPersp(p) {
+  const fov = perspToFov(p);
   const old = camera.fov;
+  camAnim = null;
   const offset = camera.position.clone().sub(controls.target);
   const k = Math.tan(THREE.MathUtils.degToRad(old) / 2) / Math.tan(THREE.MathUtils.degToRad(fov) / 2);
   camera.fov = fov;
   camera.updateProjectionMatrix();
   camera.position.copy(controls.target).add(offset.multiplyScalar(k));
   controls.update();
+  updatePerspInfo();
+}
+function updatePerspInfo() {
+  const fov = camera.fov;
+  // 以全片幅（36×24mm）換算等效焦距
+  const mm = 12 / Math.tan(THREE.MathUtils.degToRad(fov) / 2);
+  const kind = fov < 6 ? '接近正交，幾乎沒有透視' : fov < 25 ? '長焦，透視平緩' : fov < 50 ? '標準，接近人眼' : fov < 80 ? '廣角，近大遠小明顯' : '超廣角，強烈透視變形';
+  $('perspInfo').textContent = `視角 ${fov.toFixed(1)}° · 約 ${mm >= 1000 ? (mm / 1000).toFixed(1) + 'm' : Math.round(mm) + 'mm'} 鏡頭 · ${kind}`;
+}
+
+// 依相機距離調整近／遠裁切面（正交般的長焦會把相機放很遠）
+function updateClipping() {
+  const dist = camera.position.distanceTo(controls.target);
+  const near = Math.max(0.005, dist * 0.02);
+  const far = dist * 4 + 40;
+  if (Math.abs(camera.near - near) > near * 0.1 || Math.abs(camera.far - far) > far * 0.1) {
+    camera.near = near; camera.far = far;
+    camera.updateProjectionMatrix();
+  }
+}
+
+// 視平線：與相機同高、水平方向無限遠處在畫面上的位置
+const _hv = new THREE.Vector3();
+function updateHorizon() {
+  const el = $('horizon');
+  if (!settings.horizon) { el.classList.add('hidden'); return; }
+  camera.getWorldDirection(_hv);
+  _hv.y = 0;
+  if (_hv.lengthSq() < 1e-6) { el.classList.add('hidden'); return; }
+  _hv.normalize().multiplyScalar(camera.far * 0.9).add(camera.position);
+  _hv.project(camera);
+  const y = (1 - _hv.y) / 2 * window.innerHeight;
+  if (_hv.z > 1 || y < 0 || y > window.innerHeight) { el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  el.style.top = y + 'px';
+  const heads = camera.position.y / HEAD;
+  const label = `視平線 · 眼睛高度 ${heads.toFixed(1)} 頭身${camera.position.y < 0 ? '（地面以下）' : ''}`;
+  if ($('horizonLabel').textContent !== label) $('horizonLabel').textContent = label;
+}
+
+// 已儲存的鏡頭視角
+const CAM_KEY = 'pose-mannequin-cams';
+const loadCams = () => JSON.parse(localStorage.getItem(CAM_KEY) || '[]');
+const storeCams = c => localStorage.setItem(CAM_KEY, JSON.stringify(c));
+function addCam() {
+  const cams = loadCams();
+  let n = 0;
+  while (cams.some(c => c.name === `未命名-${n}`)) n++;
+  cams.push({
+    id: Date.now(), name: `未命名-${n}`,
+    pos: camera.position.toArray(), target: controls.target.toArray(), persp: settings.persp,
+  });
+  storeCams(cams);
+  renderCams();
+  toast('已儲存目前的鏡頭視角');
+}
+function applyCam(c) {
+  if (c.persp !== settings.persp) {
+    settings.persp = c.persp; saveSettings();
+    $('optPersp').value = $('numPersp').value = c.persp;
+    camera.fov = perspToFov(c.persp);
+    camera.updateProjectionMatrix();
+    updatePerspInfo();
+  }
+  animateCamera(new THREE.Vector3(...c.pos), new THREE.Vector3(...c.target));
+}
+function renderCams() {
+  const list = $('camList');
+  const cams = loadCams();
+  list.innerHTML = '';
+  if (!cams.length) { list.innerHTML = '<div class="cam-empty">轉到喜歡的角度後按「新增」儲存。</div>'; return; }
+  for (const c of cams) {
+    const row = document.createElement('div');
+    row.className = 'cam-item';
+    const ic = document.createElement('span'); ic.textContent = '🎥';
+    const name = document.createElement('span'); name.className = 'cam-name'; name.textContent = c.name;
+    const ren = document.createElement('button'); ren.textContent = '✎'; ren.title = '重新命名';
+    const del = document.createElement('button'); del.textContent = '✕'; del.title = '刪除';
+    row.onclick = () => applyCam(c);
+    ren.onclick = e => {
+      e.stopPropagation();
+      const v = prompt('視角名稱', c.name);
+      if (!v) return;
+      storeCams(loadCams().map(x => (x.id === c.id ? { ...x, name: v.trim() || x.name } : x)));
+      renderCams();
+    };
+    del.onclick = e => {
+      e.stopPropagation();
+      storeCams(loadCams().filter(x => x.id !== c.id));
+      renderCams();
+    };
+    row.append(ic, name, ren, del);
+    list.append(row);
+  }
 }
 
 function resize() {
@@ -613,7 +783,23 @@ $('btnImport').onclick = () => $('importInput').click();
 $('importInput').onchange = e => { const f = e.target.files[0]; if (f) importGallery(f); e.target.value = ''; };
 $('pipToggle').onclick = () => pip.classList.toggle('big');
 $('btnReset').onclick = () => { if (stream) setFrozen(true); applyPose(defaultPose()); setView('front'); toast('已重設為站姿'); };
-document.querySelectorAll('#views button').forEach(b => { b.onclick = () => setView(b.dataset.view); });
+document.querySelectorAll('#viewSheet [data-view]').forEach(b => { b.onclick = () => setView(b.dataset.view); });
+document.querySelectorAll('#focusChips [data-focus]').forEach(b => { b.onclick = () => focusPart(b.dataset.focus); });
+$('btnView').onclick = () => { renderCams(); toggleSheet('viewSheet'); };
+$('btnAddCam').onclick = addCam;
+function onPerspInput(v, from) {
+  v = Math.round(Math.min(100, Math.max(0, +v || 0)));
+  settings.persp = v;
+  if (from !== 'range') $('optPersp').value = v;
+  if (from !== 'num') $('numPersp').value = v;
+  setPersp(v);
+  saveSettings();
+}
+$('optPersp').addEventListener('input', e => onPerspInput(e.target.value, 'range'));
+$('numPersp').addEventListener('change', e => onPerspInput(e.target.value));
+$('btnPerspReset').onclick = () => onPerspInput(DEFAULT_PERSP);
+$('optPersp').value = $('numPersp').value = settings.persp;
+updatePerspInfo();
 
 // 設定面板
 const optPreset = $('optPreset');
@@ -643,9 +829,11 @@ bindSetting('optSmooth', 'smooth', null, { label: 'valSmooth', fmt: v => Math.ro
 bindSetting('optTimer', 'timer', v => { $('timerLabel').textContent = `倒數 ${v}s`; }, { type: 'number' });
 bindSetting('optLightAz', 'lightAz', updateLight, { label: 'valLightAz', fmt: v => v + '°' });
 bindSetting('optLightEl', 'lightEl', updateLight, { label: 'valLightEl', fmt: v => v + '°' });
-bindSetting('optFov', 'fov', setFov, { label: 'valFov', fmt: v => `${v}°（約 ${Math.round(12 / Math.tan(THREE.MathUtils.degToRad(v) / 2))}mm）` });
 bindSetting('optShadow', 'shadow', v => { keyLight.castShadow = v; ground.visible = v; }, { type: 'checked' });
-bindSetting('optGrid', 'grid', v => { grid.visible = v; }, { type: 'checked' });
+bindSetting('optGridXZ', 'gridXZ', v => { grid.visible = v; }, { type: 'checked' });
+bindSetting('optGridXY', 'gridXY', v => { gridXY.visible = v; }, { type: 'checked' });
+bindSetting('optGridYZ', 'gridYZ', v => { gridYZ.visible = v; }, { type: 'checked' });
+bindSetting('optHorizon', 'horizon', null, { type: 'checked' });
 bindSetting('optBg', 'bg', applyBg);
 bindSetting('optSkeleton', 'skeleton', null, { type: 'checked' });
 bindSetting('optVisible', 'onlyVisible', null, { type: 'checked' });
@@ -666,19 +854,24 @@ mannequin.setPreset(settings.preset);
 mannequin.setGuides(settings.guides);
 mannequin.setMirror(settings.mirror);
 keyLight.castShadow = settings.shadow; ground.visible = settings.shadow;
-grid.visible = settings.grid;
+grid.visible = settings.gridXZ;
+gridXY.visible = settings.gridXY;
+gridYZ.visible = settings.gridYZ;
 applyBg();
 updateLight();
-setView('front');
+setView('front', false);
 
 // ---------- 主迴圈 ----------
 function loop(now) {
   detectFrame(now);
+  stepCameraAnim(now);
   controls.update();
+  updateClipping();
+  updateHorizon();
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
 // 給測試/除錯用
-window.__pose = { mannequin, applyPose, setView, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
+window.__pose = { mannequin, applyPose, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };

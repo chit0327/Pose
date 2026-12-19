@@ -40,14 +40,11 @@
   <div id="flash"></div>
   <div id="toast"></div>
 
-  <!-- 視角快捷鍵 -->
-  <div id="views">
-    <button data-view="front">正面</button>
-    <button data-view="side">側面</button>
-    <button data-view="back">背面</button>
-    <button data-view="top">俯視</button>
-    <button data-view="low">仰視</button>
-  </div>
+  <!-- 視平線 -->
+  <div id="horizon" class="hidden"><span id="horizonLabel">視平線</span></div>
+
+  <!-- 視野按鈕 -->
+  <button id="btnView" class="float-btn"><span class="ic">🎥</span><span>視野</span></button>
 
   <nav id="toolbar">
     <button id="btnCamera"><span class="ic">📷</span><span>相機</span></button>
@@ -86,11 +83,7 @@
       <label class="row">光源高度 <span id="valLightEl"></span>
         <input type="range" id="optLightEl" min="5" max="89" step="1" value="50">
       </label>
-      <label class="row">透視強度（鏡頭焦距） <span id="valFov"></span>
-        <input type="range" id="optFov" min="10" max="90" step="1" value="35">
-      </label>
       <label class="row check"><input type="checkbox" id="optShadow" checked> 投射陰影</label>
-      <label class="row check"><input type="checkbox" id="optGrid" checked> 顯示地面格線</label>
       <label class="row">背景
         <select id="optBg">
           <option value="#2a2d33">深灰</option>
@@ -113,6 +106,51 @@
       </label>
       <button id="btnReset" class="wide">重設為站姿</button>
       <p class="hint">提示：拖曳旋轉視角、雙指縮放、雙指拖曳平移。倒數功能可讓你把手機放好後再擺姿勢。</p>
+    </div>
+  </section>
+
+  <!-- 視野面板 -->
+  <section id="viewSheet" class="sheet hidden">
+    <div class="sheet-head"><h2>視野</h2><button class="close" data-close="viewSheet">✕</button></div>
+    <div class="sheet-body">
+      <div class="sec-title">對焦部位</div>
+      <div class="chips" id="focusChips">
+        <button data-focus="all">全身</button>
+        <button data-focus="head">頭部</button>
+        <button data-focus="upper">上半身</button>
+        <button data-focus="lower">下半身</button>
+        <button data-focus="lHand">左手</button>
+        <button data-focus="rHand">右手</button>
+        <button data-focus="lFoot">左腳</button>
+        <button data-focus="rFoot">右腳</button>
+      </div>
+
+      <div class="sec-title">已儲存的鏡頭視角 <button class="link" id="btnAddCam">新增</button></div>
+      <div id="camList"></div>
+
+      <div class="sec-title">透視 <button class="link" id="btnPerspReset">重設</button></div>
+      <div class="persp-row">
+        <input type="range" id="optPersp" min="0" max="100" step="1">
+        <input type="number" id="numPersp" min="0" max="100" step="1" inputmode="numeric">
+      </div>
+      <div class="persp-info" id="perspInfo"></div>
+
+      <div class="sec-title">視角</div>
+      <div class="view-grid">
+        <button data-view="top">俯瞰</button>
+        <button data-view="low">仰視</button>
+        <button data-view="front">正面</button>
+        <button data-view="back">背面</button>
+        <button data-view="left">左側</button>
+        <button data-view="right">右側</button>
+      </div>
+
+      <div class="sec-title">網格選項</div>
+      <label class="switch-row">地面網格（XZ）<input type="checkbox" id="optGridXZ"></label>
+      <label class="switch-row">正面網格（XY）<input type="checkbox" id="optGridXY"></label>
+      <label class="switch-row">側面網格（YZ）<input type="checkbox" id="optGridYZ"></label>
+      <label class="switch-row">視平線（顯示眼睛高度）<input type="checkbox" id="optHorizon"></label>
+      <p class="hint">網格每一格等於一個頭高，可以用來量人偶的頭身比例。</p>
     </div>
   </section>
 
