@@ -15,7 +15,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -291,6 +291,79 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+// ---------- 鏡頭傾斜校正 ----------
+// 偵測結果的方向以鏡頭為準；鏡頭傾斜時把整組座標轉回來（先側傾 Z，再俯仰 X）
+const tiltQ = new THREE.Quaternion();
+function updateTilt() {
+  const d = THREE.MathUtils.degToRad;
+  tiltQ.setFromEuler(new THREE.Euler(d(settings.tiltPitch), 0, d(settings.tiltRoll), 'XYZ'));
+}
+updateTilt();
+// 只套用在即時相機；照片是別的相機拍的，不校正
+const camVec = p => new THREE.Vector3(p.x, -p.y, -p.z).applyQuaternion(tiltQ);
+const rawVec = p => new THREE.Vector3(p.x, -p.y, -p.z);
+
+// 校正：收集站直時「腳踝中點 → 肩膀中點」的方向（未校正），算出讓它垂直的角度
+let calib = null;
+function collectCalib(res, now) {
+  if (!calib || calib.phase !== 'collect') return;
+  const w = res?.worldLandmarks?.[0], img = res?.landmarks?.[0];
+  if (!w) return;
+  const v = i => new THREE.Vector3(w[i].x, -w[i].y, -w[i].z);
+  const sh = v(11).add(v(12)).multiplyScalar(0.5);
+  const anklesOk = (img[27].visibility ?? 1) > 0.5 && (img[28].visibility ?? 1) > 0.5;
+  const base = anklesOk ? v(27).add(v(28)) : v(23).add(v(24));
+  calib.sum.add(sh.sub(base.multiplyScalar(0.5)).normalize());
+  calib.n++;
+  if (now - calib.start > 1200 && calib.n >= 5) finishCalib();
+}
+function finishCalib() {
+  const u = calib.sum.normalize();
+  calib = null;
+  $('countdown').classList.add('hidden');
+  // 先繞 Z 消掉 x 分量，再繞 X 消掉 z 分量
+  const roll = Math.atan2(u.x, u.y);
+  const y1 = Math.hypot(u.x, u.y);
+  const pitch = Math.atan2(-u.z, y1);
+  settings.tiltRoll = +THREE.MathUtils.radToDeg(roll).toFixed(1);
+  settings.tiltPitch = +THREE.MathUtils.radToDeg(pitch).toFixed(1);
+  saveSettings();
+  syncTiltUI();
+  updateTilt();
+  beep(1320, 0.3);
+  toast(`校正完成：前後 ${settings.tiltPitch}°、左右 ${settings.tiltRoll}°`, 3500);
+}
+async function startCalib() {
+  if (!stream) { toast('請先開啟相機'); return; }
+  if (calib) return;
+  closeSheets();
+  setFrozen(false);
+  calib = { phase: 'wait' };
+  const el = $('countdown');
+  el.classList.remove('hidden');
+  for (let n = 3; n > 0; n--) {
+    el.textContent = n;
+    beep(660);
+    await new Promise(r => setTimeout(r, 1000));
+    if (!calib) return;
+  }
+  el.textContent = '站直';
+  calib = { phase: 'collect', sum: new THREE.Vector3(), n: 0, start: performance.now() };
+  // 太久沒偵測到人就放棄
+  setTimeout(() => {
+    if (calib && calib.phase === 'collect') {
+      calib = null; el.classList.add('hidden');
+      toast('校正失敗：請讓全身（至少到臀部）進入畫面再試一次', 4000);
+    }
+  }, 6000);
+}
+function syncTiltUI() {
+  $('optTiltPitch').value = settings.tiltPitch;
+  $('optTiltRoll').value = settings.tiltRoll;
+  $('valTiltPitch').textContent = settings.tiltPitch + '°';
+  $('valTiltRoll').textContent = settings.tiltRoll + '°';
+}
+
 // ---------- 姿勢平滑 ----------
 let smoothPose = defaultPose().map(a => new THREE.Vector3(...a));
 function applyPose(arr, hands) {
@@ -350,7 +423,7 @@ function ingestHands(handRes, poseRes, now, instant = false) {
     for (const s of ['l', 'r']) {
       const c = assigned[s];
       if (!c) continue;
-      const W = c.w.map(p => new THREE.Vector3(p.x, -p.y, -p.z));
+      const W = c.w.map(instant ? rawVec : camVec);
       const Y = W[9].clone().sub(W[0]).normalize();
       const X0 = W[5].clone().sub(W[17]);
       const X = X0.addScaledVector(Y, -X0.dot(Y)).normalize();
@@ -395,7 +468,7 @@ function ingestResult(res, instant = false) {
     const inFrame = img[i].x > -0.05 && img[i].x < 1.05 && img[i].y > -0.05 && img[i].y < 1.05;
     if (settings.onlyVisible && !instant && (vis < 0.5 || !inFrame)) continue;
     const w = world[i];
-    smoothPose[i].lerp(new THREE.Vector3(w.x, -w.y, -w.z), a);
+    smoothPose[i].lerp(instant ? rawVec(w) : camVec(w), a);
   }
   mannequin.update(smoothPose);
   return true;
@@ -566,6 +639,7 @@ function detectFrame(now) {
   drawOverlay(res, lastHandRes, video.videoWidth, video.videoHeight);
   const dt = now - lastDetectAt; lastDetectAt = now;
   fps = fps * 0.9 + (1000 / Math.max(dt, 1)) * 0.1;
+  collectCalib(res, now);
   if (!frozen) {
     if (handRes) ingestHands(handRes, res, now); else pushHands(now);
     let ok = ingestResult(res);
@@ -1184,6 +1258,10 @@ bindSetting('optMaterial', 'material', v => mannequin.setMaterial(v));
 bindSetting('optGuides', 'guides', v => mannequin.setGuides(v), { type: 'checked' });
 bindSetting('optMirror', 'mirror', v => mannequin.setMirror(v), { type: 'checked' });
 bindSetting('optSmooth', 'smooth', null, { label: 'valSmooth', fmt: v => Math.round(v * 100) + '%' });
+bindSetting('optTiltPitch', 'tiltPitch', updateTilt, { label: 'valTiltPitch', fmt: v => v + '°' });
+bindSetting('optTiltRoll', 'tiltRoll', updateTilt, { label: 'valTiltRoll', fmt: v => v + '°' });
+$('btnCalib').onclick = startCalib;
+$('btnTiltReset').onclick = () => { settings.tiltPitch = 0; settings.tiltRoll = 0; saveSettings(); syncTiltUI(); updateTilt(); toast('已清除傾斜校正'); };
 bindSetting('optStill', 'autoStill', v => { resetStill(); if (v) toast(`動起來擺好姿勢，靜止 ${settings.stillSec} 秒就會自動凍結`); }, { type: 'checked' });
 bindSetting('optStillSec', 'stillSec', null, { label: 'valStill', fmt: v => v + ' 秒' });
 bindSetting('optTimer', 'timer', v => { $('timerLabel').textContent = `倒數 ${v}s`; }, { type: 'number' });
@@ -1246,6 +1324,8 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+
+syncTiltUI();
 
 // 給測試/除錯用
 window.__pose = { mannequin, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };

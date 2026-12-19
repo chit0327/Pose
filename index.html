@@ -136,6 +136,17 @@
       </label>
       <hr>
       <label class="row check"><input type="checkbox" id="optSkeleton" checked> 在相機畫面上顯示骨架</label>
+      <div class="sec-title">鏡頭傾斜校正</div>
+      <p class="hint">手機／iPad 放在地上往上拍，或是斜放時，人偶會整個歪掉。站直按「校正站直」，或手動調整下面兩個角度。</p>
+      <button id="btnCalib" class="wide primary">校正站直（倒數 3 秒後請站直不動）</button>
+      <label class="row">前後傾斜（俯仰） <span id="valTiltPitch"></span>
+        <input type="range" id="optTiltPitch" min="-60" max="60" step="0.5" value="0">
+      </label>
+      <label class="row">左右傾斜（側傾） <span id="valTiltRoll"></span>
+        <input type="range" id="optTiltRoll" min="-45" max="45" step="0.5" value="0">
+      </label>
+      <button id="btnTiltReset" class="wide">清除校正</button>
+      <hr>
       <label class="row check"><input type="checkbox" id="optHands" checked> 偵測手指（較耗效能；手靠近鏡頭會比較準）</label>
       <label class="row check"><input type="checkbox" id="optVisible" checked> 只更新看得見的身體部位（半身入鏡時保持下半身）</label>
       <label class="row">偵測模型
