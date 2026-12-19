@@ -66,6 +66,28 @@ export const LM = {
   lHip: 23, rHip: 24, lKnee: 25, rKnee: 26, lAnk: 27, rAnk: 28, lHeel: 29, rHeel: 30, lToe: 31, rToe: 32,
 };
 
+// HandLandmarker 的 21 點：每根手指 3 段（拇指從腕掌關節開始）
+export const FINGER_CHAINS = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+export const FINGER_NAMES = ['拇指', '食指', '中指', '無名指', '小指'];
+
+// 手部局部座標：Y＝手腕→中指根，X＝小指→食指方向，Z＝X×Y
+// 左手的 +Z 是掌心，右手的 +Z 是手背（所以用 palmar 符號區分）
+export function defaultHand(side) {
+  const pz = side === 'l' ? 1 : -1;
+  const d2r = THREE.MathUtils.degToRad;
+  const dir = (x, y, z) => { const v = new THREE.Vector3(x, y, z).normalize(); return [v.x, v.y, v.z]; };
+  const fingers = [];
+  // 拇指
+  fingers.push([dir(0.75, 0.55, pz * 0.45), dir(0.5, 0.75, pz * 0.45), dir(0.3, 0.85, pz * 0.45)]);
+  // 四指：自然放鬆的微彎
+  const spread = [0.1, 0, -0.08, -0.17];
+  const curl = [[18, 42, 62], [20, 46, 68], [24, 52, 74], [28, 58, 80]];
+  for (let i = 0; i < 4; i++) {
+    fingers.push(curl[i].map(c => dir(spread[i], Math.cos(d2r(c)), pz * Math.sin(d2r(c)))));
+  }
+  return { basis: null, dirs: fingers };
+}
+
 // 預設站姿（以髖部為原點，Y 向上，Z 朝向觀者，X 為人物左側）
 export function defaultPose() {
   const p = Array.from({ length: 33 }, () => [0, 0.62, 0.1]);
@@ -231,6 +253,7 @@ export class Mannequin {
     this.parts = {};
     this.guides = [];
     this.pose = defaultPose().map(a => new THREE.Vector3(...a));
+    this.hands = { l: defaultHand('l'), r: defaultHand('r') };
     this.setPreset('male');
   }
 
@@ -287,6 +310,49 @@ export class Mannequin {
     this.guides.push(g);
   }
 
+  // 手掌與手指尺寸（頭身單位）
+  handDims() {
+    const p = this.p;
+    const palmLen = p.hand * 0.52, palmW = p.palm[0], palmT = p.palm[2];
+    const mid = p.hand * 0.48;
+    const fl = [p.hand * 0.6, mid * 0.92, mid, mid * 0.95, mid * 0.76];
+    const ratio = [[0.42, 0.32, 0.26], [0.46, 0.29, 0.25], [0.46, 0.29, 0.25], [0.46, 0.29, 0.25], [0.46, 0.29, 0.25]];
+    const seg = fl.map((L, i) => ratio[i].map(r => L * r));
+    const radius = [palmW * 0.14, palmW * 0.11, palmW * 0.115, palmW * 0.105, palmW * 0.09];
+    const base = p.jWrist * 0.3;
+    // 手指根部在手掌局部座標中的位置（Z 方向要依左右手換成掌心側）
+    const knuckles = [
+      [palmW * 0.3, base + palmLen * 0.2, palmT * 0.3],
+      [palmW * 0.36, base + palmLen * 0.94, 0],
+      [palmW * 0.12, base + palmLen * 0.98, 0],
+      [-palmW * 0.12, base + palmLen * 0.95, 0],
+      [-palmW * 0.35, base + palmLen * 0.86, 0],
+    ];
+    return { palmLen, palmW, palmT, seg, radius, knuckles, base };
+  }
+
+  // hands = { l: {basis: {x,y,z}|null, dirs: 5×3×[x,y,z]}, r: ... }
+  setHands(hands) {
+    for (const s of ['l', 'r']) {
+      const h = hands?.[s];
+      if (!h) continue;
+      this.hands[s] = {
+        basis: h.basis ? { x: [...h.basis.x], y: [...h.basis.y], z: [...h.basis.z] } : null,
+        dirs: h.dirs.map(f => f.map(d => [...d])),
+      };
+    }
+  }
+
+  serializeHands() {
+    const r = a => a.map(v => +v.toFixed(4));
+    const out = {};
+    for (const s of ['l', 'r']) {
+      const h = this.hands[s];
+      out[s] = { basis: h.basis ? { x: r(h.basis.x), y: r(h.basis.y), z: r(h.basis.z) } : null, dirs: h.dirs.map(f => f.map(r)) };
+    }
+    return out;
+  }
+
   build() {
     const p = this.p;
     const B = this.bodyMat, J = this.jointMat;
@@ -296,7 +362,6 @@ export class Mannequin {
       this.add(s + 'Forearm', limbGeometry(p.forearm, p.rForearm[0], p.rForearm[1]), B);
       this.add(s + 'Thigh', limbGeometry(p.thigh, p.rThigh[0], p.rThigh[1]), B);
       this.add(s + 'Shin', limbGeometry(p.shin, p.rShin[0], p.rShin[1], 0.14), B);
-      this.add(s + 'Thumb', limbGeometry(p.thumb, p.jWrist * 0.55, p.jWrist * 0.45, 0.05), B);
       const sphere = r => new THREE.SphereGeometry(r, 24, 16);
       this.add(s + 'ShJ', sphere(p.jShoulder), J);
       this.add(s + 'ElbJ', sphere(p.jElbow), J);
@@ -304,9 +369,14 @@ export class Mannequin {
       this.add(s + 'HipJ', sphere(p.jHip), J);
       this.add(s + 'KneeJ', sphere(p.jKnee), J);
       this.add(s + 'AnkJ', sphere(p.jAnkle), J);
-      const palm = new THREE.SphereGeometry(0.5, 24, 16);
-      palm.scale(p.palm[0], p.palm[1], p.palm[2]);
-      this.add(s + 'Hand', palm, B);
+      const hd = this.handDims();
+      this.add(s + 'Hand', deformedSphere((x, y, z) => new THREE.Vector3(x * hd.palmW * (1 - 0.12 * (0.5 - y)), y * hd.palmLen, z * hd.palmT), 0.6), B);
+      for (let f = 0; f < 5; f++) {
+        for (let k = 0; k < 3; k++) {
+          const r = hd.radius[f] * [1, 0.88, 0.78][k];
+          this.add(`${s}F${f}${k}`, limbGeometry(hd.seg[f][k], r, r * 0.9, 0.04), B);
+        }
+      }
       const [fw, fh, fl] = p.foot;
       this.add(s + 'Foot', deformedSphere(footDeform(fw, fh, fl)), B);
     }
@@ -409,16 +479,34 @@ export class Mannequin {
       P[s + 'ShJ'].position.copy(sh);
       P[s + 'ElbJ'].position.copy(elb);
       P[s + 'WrJ'].position.copy(wr);
-      // 手掌
-      const knuckle = mid(lm[L[s + 'Index']], lm[L[s + 'Pinky']]);
-      const hDir = dirOf(lm[iWr], knuckle, faDir);
-      const hSide = ortho(_v().subVectors(lm[L[s + 'Index']], lm[L[s + 'Pinky']]), hDir, shFwd);
-      const hN = _v().crossVectors(hSide, hDir).normalize();
-      const handPos = wr.clone().addScaledVector(hDir, p.palm[1] * 0.5 + p.jWrist * 0.5);
-      placeBasis(P[s + 'Hand'], handPos, hSide, hDir, hN);
-      const tDir = dirOf(lm[iWr], lm[L[s + 'Thumb']], hDir);
-      const tStart = wr.clone().addScaledVector(hSide, p.palm[0] * 0.3).addScaledVector(hDir, p.jWrist * 0.6);
-      placeSegment(P[s + 'Thumb'], tStart, tDir);
+      // 手掌：有手部偵測時用手部的方向，否則用全身姿勢的食指／小指點估算
+      const hand = this.hands[s];
+      let hX, hY, hZ;
+      if (hand.basis) {
+        hY = norm(new THREE.Vector3(...hand.basis.y), faDir);
+        hX = ortho(new THREE.Vector3(...hand.basis.x), hY, shFwd);
+      } else {
+        const knuckle = mid(lm[L[s + 'Index']], lm[L[s + 'Pinky']]);
+        hY = dirOf(lm[iWr], knuckle, faDir);
+        hX = ortho(_v().subVectors(lm[L[s + 'Index']], lm[L[s + 'Pinky']]), hY, shFwd);
+      }
+      hZ = _v().crossVectors(hX, hY).normalize();
+      const hd = this.handDims();
+      const pz = s === 'l' ? 1 : -1;
+      const toWorld = (lx, ly, lz) => _v().addScaledVector(hX, lx).addScaledVector(hY, ly).addScaledVector(hZ, lz);
+      const handPos = wr.clone().addScaledVector(hY, hd.base + hd.palmLen * 0.5);
+      placeBasis(P[s + 'Hand'], handPos, hX, hY, hZ);
+      for (let f = 0; f < 5; f++) {
+        const [kx, ky, kz] = hd.knuckles[f];
+        let pt = wr.clone().add(toWorld(kx, ky, kz * pz));
+        for (let k = 0; k < 3; k++) {
+          const d = hand.dirs[f][k];
+          const wd = norm(toWorld(d[0], d[1], d[2]), hY);
+          placeSegment(P[`${s}F${f}${k}`], pt, wd);
+          pt = pt.clone().addScaledVector(wd, hd.seg[f][k]);
+        }
+        addG(pt, hd.radius[f]);
+      }
 
       // 腿
       const thDir = dirOf(lm[iHip], lm[iKnee], up.clone().negate());
@@ -446,7 +534,7 @@ export class Mannequin {
       addG(bottom.clone().addScaledVector(fFwd, -fl * 0.45));
       addG(knee, p.jKnee);
       addG(elb, p.jElbow);
-      addG(handPos, p.palm[1] * 0.5);
+      addG(handPos, hd.palmT * 0.5);
       addG(hp, p.jHip);
       addG(sh, p.jShoulder);
     }

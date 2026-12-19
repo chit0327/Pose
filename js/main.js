@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { PoseLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
-import { Mannequin, PRESETS, MATERIALS, defaultPose } from './mannequin.js';
+import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
+import { Mannequin, PRESETS, MATERIALS, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
+const HAND_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
 const MODEL_URL = m => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
 
 const $ = id => document.getElementById(id);
@@ -13,7 +14,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5,
   lightAz: 35, lightEl: 50, fov: 35, shadow: true, grid: true, bg: '#2a2d33',
-  skeleton: true, onlyVisible: true, model: 'full',
+  skeleton: true, onlyVisible: true, model: 'full', hands: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -114,9 +115,96 @@ resize();
 
 // ---------- 姿勢平滑 ----------
 let smoothPose = defaultPose().map(a => new THREE.Vector3(...a));
-function applyPose(arr) {
+function applyPose(arr, hands) {
   smoothPose = arr.map(a => (a.isVector3 ? a.clone() : new THREE.Vector3(...a)));
+  const h = hands || { l: defaultHand('l'), r: defaultHand('r') };
+  mannequin.setHands(h);
+  for (const s of ['l', 'r']) {
+    handState[s].dirs = h[s].dirs.map(f => f.map(v => new THREE.Vector3(...v)));
+    handState[s].lastSeen = -1e9;
+  }
   mannequin.update(smoothPose);
+}
+
+// ---------- 手指 ----------
+const HAND_LOST_MS = 600; // 超過這個時間沒看到手，手掌方向改回用全身姿勢估算
+const newHandState = s => ({
+  x: null, y: null, lastSeen: -1e9,
+  dirs: defaultHand(s).dirs.map(f => f.map(v => new THREE.Vector3(...v))),
+});
+const handState = { l: newHandState('l'), r: newHandState('r') };
+
+// 把偵測到的手分配給人物的左／右手（看哪隻手腕比較近）
+function assignHands(handRes, poseRes) {
+  const cands = handRes.worldLandmarks.map((w, i) => ({
+    w, img: handRes.landmarks[i], label: handRes.handedness?.[i]?.[0]?.categoryName,
+  }));
+  const assigned = {};
+  const poseImg = poseRes?.landmarks?.[0];
+  if (poseImg) {
+    const pairs = [];
+    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    cands.forEach((c, i) => {
+      pairs.push({ i, s: 'l', d: dist(c.img[0], poseImg[15]) });
+      pairs.push({ i, s: 'r', d: dist(c.img[0], poseImg[16]) });
+    });
+    pairs.sort((a, b) => a.d - b.d);
+    const used = new Set();
+    for (const p of pairs) {
+      if (p.d > 0.25 || used.has(p.i) || assigned[p.s]) continue;
+      assigned[p.s] = cands[p.i];
+      used.add(p.i);
+    }
+  } else {
+    // 沒有全身姿勢時退回用左右手標籤（MediaPipe 的標籤以鏡像畫面為準，所以要反過來）
+    for (const c of cands) {
+      const s = c.label === 'Left' ? 'r' : 'l';
+      if (!assigned[s]) assigned[s] = c;
+    }
+  }
+  return assigned;
+}
+
+function ingestHands(handRes, poseRes, now, instant = false) {
+  if (handRes?.worldLandmarks?.length) {
+    const assigned = assignHands(handRes, poseRes);
+    const a = instant ? 1 : 1 - settings.smooth * 0.8;
+    for (const s of ['l', 'r']) {
+      const c = assigned[s];
+      if (!c) continue;
+      const W = c.w.map(p => new THREE.Vector3(p.x, -p.y, -p.z));
+      const Y = W[9].clone().sub(W[0]).normalize();
+      const X0 = W[5].clone().sub(W[17]);
+      const X = X0.addScaledVector(Y, -X0.dot(Y)).normalize();
+      const Z = new THREE.Vector3().crossVectors(X, Y);
+      const st = handState[s];
+      const fresh = !st.x || instant || now - st.lastSeen > HAND_LOST_MS;
+      if (fresh) { st.x = X.clone(); st.y = Y.clone(); }
+      else { st.x.lerp(X, a).normalize(); st.y.lerp(Y, a).normalize(); }
+      FINGER_CHAINS.forEach((ch, f) => {
+        for (let k = 0; k < 3; k++) {
+          const d = W[ch[k + 1]].clone().sub(W[ch[k]]).normalize();
+          const loc = new THREE.Vector3(d.dot(X), d.dot(Y), d.dot(Z));
+          if (fresh) st.dirs[f][k].copy(loc); else st.dirs[f][k].lerp(loc, a).normalize();
+        }
+      });
+      st.lastSeen = now;
+    }
+  }
+  pushHands(now);
+}
+
+function pushHands(now, useBasis = true) {
+  const out = {};
+  for (const s of ['l', 'r']) {
+    const st = handState[s];
+    const live = useBasis && settings.hands && st.x && now - st.lastSeen <= HAND_LOST_MS;
+    out[s] = {
+      basis: live ? { x: st.x.toArray(), y: st.y.toArray(), z: [0, 0, 0] } : null,
+      dirs: st.dirs.map(f => f.map(v => v.toArray())),
+    };
+  }
+  mannequin.setHands(out);
 }
 
 function ingestResult(res, instant = false) {
@@ -137,33 +225,42 @@ function ingestResult(res, instant = false) {
 
 // ---------- MediaPipe ----------
 let fileset = null;
-const landmarkers = { VIDEO: null, IMAGE: null };
-const loading = { VIDEO: null, IMAGE: null };
+const tasks = {};   // 'pose:VIDEO' → landmarker
+const loading = {};
 
-async function getLandmarker(mode) {
-  if (landmarkers[mode]) return landmarkers[mode];
-  if (loading[mode]) return loading[mode];
-  loading[mode] = (async () => {
-    setStatus('載入姿勢偵測模型中…');
+async function getTask(kind, mode) {
+  const key = kind + ':' + mode;
+  if (tasks[key]) return tasks[key];
+  if (loading[key]) return loading[key];
+  loading[key] = (async () => {
+    setStatus(kind === 'pose' ? '載入姿勢偵測模型中…' : '載入手指偵測模型中…');
     if (!fileset) fileset = await FilesetResolver.forVisionTasks(WASM_URL);
-    const opts = delegate => ({
+    const opts = delegate => kind === 'pose' ? {
       baseOptions: { modelAssetPath: MODEL_URL(settings.model), delegate },
       runningMode: mode, numPoses: 1,
       minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-    });
-    let lm;
-    try { lm = await PoseLandmarker.createFromOptions(fileset, opts('GPU')); }
-    catch (e) { console.warn('GPU 失敗，改用 CPU', e); lm = await PoseLandmarker.createFromOptions(fileset, opts('CPU')); }
-    landmarkers[mode] = lm;
-    loading[mode] = null;
-    return lm;
+    } : {
+      baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate },
+      runningMode: mode, numHands: 2,
+      minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    };
+    const Task = kind === 'pose' ? PoseLandmarker : HandLandmarker;
+    let t;
+    try { t = await Task.createFromOptions(fileset, opts('GPU')); }
+    catch (e) { console.warn('GPU 失敗，改用 CPU', e); t = await Task.createFromOptions(fileset, opts('CPU')); }
+    tasks[key] = t;
+    loading[key] = null;
+    return t;
   })();
-  try { return await loading[mode]; }
-  catch (e) { loading[mode] = null; throw e; }
+  try { return await loading[key]; }
+  catch (e) { loading[key] = null; throw e; }
 }
+const getLandmarker = mode => getTask('pose', mode);
 
-function resetLandmarkers() {
-  for (const k of ['VIDEO', 'IMAGE']) { landmarkers[k]?.close(); landmarkers[k] = null; }
+function resetLandmarkers(kind = 'pose') {
+  for (const k of Object.keys(tasks)) {
+    if (k.startsWith(kind + ':')) { tasks[k].close(); delete tasks[k]; }
+  }
 }
 
 // ---------- 相機 ----------
@@ -192,7 +289,10 @@ async function startCamera() {
     setStatus('開啟相機中…');
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+      // 開啟手指偵測時用較高解析度，遠一點的手也比較容易抓到
+      video: settings.hands
+        ? { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
     });
   } catch (e) {
     stream = null;
@@ -213,6 +313,7 @@ async function startCamera() {
   setFrozen(false);
   try {
     await getLandmarker('VIDEO');
+    if (settings.hands) await getTask('hand', 'VIDEO').catch(e => { console.warn(e); toast('手指模型載入失敗，只偵測全身'); });
     setStatus('偵測中… 退後讓全身入鏡效果最好');
   } catch (e) {
     console.error(e);
@@ -245,28 +346,53 @@ function setMirror(on) {
   mannequin.setMirror(on);
 }
 
-function drawOverlay(res, w, h) {
-  overlay.width = w; overlay.height = h;
+function drawOverlay(res, handRes, w, h) {
+  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
   octx.clearRect(0, 0, w, h);
-  if (!settings.skeleton || !res?.landmarks?.length) return;
+  if (!settings.skeleton) return;
   const lw = Math.max(2, w / 200);
-  draw.drawConnectors(res.landmarks[0], PoseLandmarker.POSE_CONNECTIONS, { color: '#e0a24a', lineWidth: lw });
-  draw.drawLandmarks(res.landmarks[0], { color: '#fff', fillColor: '#e0a24a', radius: lw * 1.2, lineWidth: 1 });
+  if (res?.landmarks?.length) {
+    draw.drawConnectors(res.landmarks[0], PoseLandmarker.POSE_CONNECTIONS, { color: '#e0a24a', lineWidth: lw });
+    draw.drawLandmarks(res.landmarks[0], { color: '#fff', fillColor: '#e0a24a', radius: lw * 1.2, lineWidth: 1 });
+  }
+  for (const hl of handRes?.landmarks || []) {
+    draw.drawConnectors(hl, HandLandmarker.HAND_CONNECTIONS, { color: '#5fd0ff', lineWidth: lw * 0.7 });
+    draw.drawLandmarks(hl, { color: '#fff', fillColor: '#5fd0ff', radius: lw * 0.6, lineWidth: 1 });
+  }
 }
 
+let frameNo = 0;
+let lastHandRes = null;
 function detectFrame(now) {
-  const lm = landmarkers.VIDEO;
+  const lm = tasks['pose:VIDEO'];
   if (!stream || !lm || video.readyState < 2) return;
   if (video.currentTime === lastVideoTime) return;
   lastVideoTime = video.currentTime;
   let res;
   try { res = lm.detectForVideo(video, now); }
   catch (e) { console.warn(e); return; }
-  drawOverlay(res, video.videoWidth, video.videoHeight);
+  // 手指偵測每隔一格做一次，讓全身偵測維持流暢
+  const handTask = settings.hands ? tasks['hand:VIDEO'] : null;
+  let handRes = null;
+  if (handTask && (frameNo++ % 2 === 0)) {
+    try { handRes = handTask.detectForVideo(video, now); lastHandRes = handRes; }
+    catch (e) { console.warn(e); }
+  }
+  if (!settings.hands) lastHandRes = null;
+  drawOverlay(res, lastHandRes, video.videoWidth, video.videoHeight);
   const dt = now - lastDetectAt; lastDetectAt = now;
   fps = fps * 0.9 + (1000 / Math.max(dt, 1)) * 0.1;
   if (!frozen) {
-    const ok = ingestResult(res);
+    if (handRes) ingestHands(handRes, res, now); else pushHands(now);
+    let ok = ingestResult(res);
+    const handSeen = settings.hands && lastHandRes?.landmarks?.length;
+    if (!ok && handSeen) {
+      // 只拍到手（手靠近鏡頭特寫）：只更新手指彎曲，手掌方向沿用目前姿勢
+      pushHands(now, false);
+      mannequin.update(smoothPose);
+      setStatus(`手指特寫中 · ${fps.toFixed(0)} fps`);
+      return;
+    }
     setStatus(ok ? `偵測中 · ${fps.toFixed(0)} fps` : '找不到人物，請讓身體進入畫面');
   }
 }
@@ -286,9 +412,23 @@ async function detectPhoto(file) {
     const lm = await getLandmarker('IMAGE');
     setStatus('分析照片中…');
     const res = lm.detect(photo);
-    drawOverlay(res, photo.naturalWidth, photo.naturalHeight);
+    let handRes = null;
+    if (settings.hands) {
+      try { handRes = (await getTask('hand', 'IMAGE')).detect(photo); }
+      catch (e) { console.warn(e); }
+    }
+    drawOverlay(res, handRes, photo.naturalWidth, photo.naturalHeight);
+    applyPose(smoothPose); // 先把手指重設為預設，再套用照片
+    if (handRes) ingestHands(handRes, res, performance.now(), true);
     if (ingestResult(res, true)) { setView('front'); setStatus('已從照片套用姿勢'); toast('已套用照片中的姿勢'); }
-    else { setStatus('照片中找不到人物'); toast('照片中找不到人物，請換一張全身照'); }
+    else if (handRes?.landmarks?.length) {
+      // 沒有手臂可參考：只套用手指彎曲，手掌方向沿用目前姿勢
+      for (const k of ['l', 'r']) handState[k].lastSeen = -1e9;
+      pushHands(performance.now());
+      mannequin.update(smoothPose);
+      setStatus('已套用照片中的手勢');
+      toast('照片中只找到手，已套用手勢到目前的姿勢');
+    } else { setStatus('照片中找不到人物'); toast('照片中找不到人物，請換一張全身照'); }
   } catch (e) {
     console.error(e);
     setStatus('分析失敗');
@@ -357,6 +497,7 @@ function savePose() {
     id: Date.now(),
     name: `姿勢 ${g.length + 1} · ${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
     pose: mannequin.serialize(),
+    hands: mannequin.serializeHands(),
     thumb: thumbnail(),
   });
   if (storeGallery(g)) toast('已存入姿勢庫');
@@ -387,7 +528,7 @@ function renderGallery() {
     };
     d.onclick = () => {
       if (stream) setFrozen(true);
-      applyPose(item.pose);
+      applyPose(item.pose, item.hands);
       setView('front');
       closeSheets();
       toast('已載入：' + item.name);
@@ -508,8 +649,12 @@ bindSetting('optGrid', 'grid', v => { grid.visible = v; }, { type: 'checked' });
 bindSetting('optBg', 'bg', applyBg);
 bindSetting('optSkeleton', 'skeleton', null, { type: 'checked' });
 bindSetting('optVisible', 'onlyVisible', null, { type: 'checked' });
+bindSetting('optHands', 'hands', v => {
+  if (stream) startCamera(); // 重新開相機以切換解析度與載入模型
+  else if (!v) pushHands(performance.now());
+}, { type: 'checked' });
 bindSetting('optModel', 'model', () => {
-  resetLandmarkers();
+  resetLandmarkers('pose');
   if (stream) getLandmarker('VIDEO').then(() => setStatus('已切換模型')).catch(() => toast('模型載入失敗'));
 });
 
@@ -536,4 +681,4 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 // 給測試/除錯用
-window.__pose = { mannequin, applyPose, setView, ingestResult, getLandmarker, camera, controls, settings };
+window.__pose = { mannequin, applyPose, setView, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
