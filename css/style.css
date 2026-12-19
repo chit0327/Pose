@@ -7,7 +7,20 @@ html, body {
 button { font: inherit; color: inherit; }
 .hidden { display: none !important; }
 
-#stage { position: fixed; inset: 0; touch-action: none; }
+#stage { position: fixed; inset: 0; touch-action: none; z-index: 1; }
+#refImg {
+  position: fixed; left: 0; top: 0; z-index: 0; transform-origin: 0 0; pointer-events: none;
+  max-width: none; user-select: none; -webkit-user-select: none;
+}
+#refImg.front { z-index: 2; }
+#refTouch { position: fixed; inset: 0; z-index: 3; touch-action: none; cursor: move; }
+#refEditBar {
+  position: fixed; z-index: 8; left: 50%; transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top) + 96px);
+  display: flex; align-items: center; gap: 10px; white-space: nowrap;
+  background: #000c; border-radius: 22px; padding: 6px 6px 6px 14px; font-size: 13px;
+}
+#refEditBar button { border: 0; background: #4fc3ff; color: #111; border-radius: 16px; padding: 6px 14px; font-weight: 600; }
 #stage canvas { display: block; width: 100%; height: 100%; }
 
 #topbar {
@@ -42,6 +55,8 @@ button { font: inherit; color: inherit; }
   border: 1px solid #fff3; background: #000a; border-radius: 22px; padding: 8px 14px; font-size: 14px;
 }
 .float-btn:active { background: #fff3; }
+.float-btn.second { top: calc(env(safe-area-inset-top) + 92px); }
+.float-btn.on { background: #4fc3ff; color: #111; }
 
 #horizon {
   position: fixed; left: 0; right: 0; z-index: 4; height: 0; pointer-events: none;
@@ -151,3 +166,9 @@ hr { border: 0; border-top: 1px solid #fff1; margin: 14px 0; }
 }
 .switch-row input:checked { background: #4fc3ff; }
 .switch-row input:checked::after { transform: translateX(18px); }
+
+.wide.primary { background: #4fc3ff; color: #111; border: 0; font-weight: 600; }
+.seg { display: flex; flex-direction: column; gap: 6px; }
+.seg button { border: 1px solid #fff2; background: #2b2e35; border-radius: 8px; padding: 11px 12px; text-align: left; font-size: 14px; }
+.seg button.on { border-color: #4fc3ff; background: #1f3a4a; }
+#refControls .view-grid { margin-top: 12px; }

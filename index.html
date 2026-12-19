@@ -20,7 +20,14 @@
   </script>
 </head>
 <body>
+  <!-- 參考照片（可放在人偶前面或後面） -->
+  <img id="refImg" class="hidden" alt="">
   <div id="stage"></div>
+  <div id="refTouch" class="hidden"></div>
+  <div id="refEditBar" class="hidden">
+    <span>拖曳移動照片 · 雙指縮放／旋轉</span>
+    <button id="btnRefDone">完成</button>
+  </div>
 
   <header id="topbar">
     <div class="brand">姿勢人偶</div>
@@ -45,6 +52,7 @@
 
   <!-- 視野按鈕 -->
   <button id="btnView" class="float-btn"><span class="ic">🎥</span><span>視野</span></button>
+  <button id="btnRef" class="float-btn second"><span class="ic">🏞</span><span>參考圖</span></button>
 
   <nav id="toolbar">
     <button id="btnCamera"><span class="ic">📷</span><span>相機</span></button>
@@ -151,6 +159,35 @@
       <label class="switch-row">側面網格（YZ）<input type="checkbox" id="optGridYZ"></label>
       <label class="switch-row">視平線（顯示眼睛高度）<input type="checkbox" id="optHorizon"></label>
       <p class="hint">網格每一格等於一個頭高，可以用來量人偶的頭身比例。</p>
+    </div>
+  </section>
+
+  <!-- 參考照片面板 -->
+  <section id="refSheet" class="sheet hidden">
+    <div class="sheet-head"><h2>參考照片</h2><button class="close" data-close="refSheet">✕</button></div>
+    <div class="sheet-body">
+      <p class="hint">匯入一張照片疊在畫面上，再旋轉、縮放人偶對齊照片，看看人物放進場景的效果。</p>
+      <button id="btnRefPick" class="wide primary">選擇照片</button>
+      <input id="refInput" type="file" accept="image/*" hidden>
+      <div id="refControls" class="hidden">
+        <label class="switch-row">顯示照片<input type="checkbox" id="refShow" checked></label>
+        <div class="sec-title">透明度 <span id="refOpacityVal"></span></div>
+        <div class="persp-row"><input type="range" id="refOpacity" min="0" max="100" step="1" value="60"></div>
+        <div class="sec-title">位置</div>
+        <div class="seg">
+          <button data-layer="back">照片在人偶後面（當背景）</button>
+          <button data-layer="front">照片蓋在人偶上面</button>
+        </div>
+        <div class="sec-title">大小 <span id="refScaleVal"></span></div>
+        <div class="persp-row"><input type="range" id="refScale" min="10" max="400" step="1" value="100"></div>
+        <div class="view-grid">
+          <button id="btnRefMove">✋ 移動／縮放照片</button>
+          <button id="btnRefFit">重設位置</button>
+          <button id="btnRefFlip">左右翻轉</button>
+          <button id="btnRefRemove">移除照片</button>
+        </div>
+        <p class="hint">照片在後面時，人偶的影子會投射在照片上；可以在「視野」關掉地面網格讓畫面更乾淨。</p>
+      </div>
     </div>
   </section>
 

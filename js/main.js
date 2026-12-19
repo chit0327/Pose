@@ -16,11 +16,13 @@ const settings = Object.assign({
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
   skeleton: true, onlyVisible: true, model: 'full', hands: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
+// 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
+const ref = { src: null, show: true, front: false, opacity: 0.6, x: 0, y: 0, s: 1, fit: 1, rot: 0, flip: false, w: 0, h: 0 };
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
 // ---------- Three.js 場景 ----------
 const stage = $('stage');
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -81,7 +83,9 @@ function updateLight() {
 }
 
 function applyBg() {
-  scene.background = new THREE.Color(settings.bg);
+  // 參考照片在後面時，3D 畫面要透明才看得到照片
+  const refBehind = ref.src && ref.show && !ref.front;
+  scene.background = refBehind ? null : new THREE.Color(settings.bg);
   document.body.style.background = settings.bg;
   const light = new THREE.Color(settings.bg).getHSL({}).l > 0.5;
   grid.material.color.set(light ? 0x999999 : 0x777777);
@@ -653,10 +657,12 @@ function thumbnail() {
   const src = renderer.domElement;
   const c = document.createElement('canvas');
   c.width = 150; c.height = 200;
+  const cx = c.getContext('2d');
+  cx.fillStyle = settings.bg; cx.fillRect(0, 0, 150, 200);
   const sw = src.width, sh = src.height;
   const scale = Math.max(150 / sw, 200 / sh);
   const w = 150 / scale, h = 200 / scale;
-  c.getContext('2d').drawImage(src, (sw - w) / 2, (sh - h) / 2, w, h, 0, 0, 150, 200);
+  cx.drawImage(src, (sw - w) / 2, (sh - h) / 2, w, h, 0, 0, 150, 200);
   return c.toDataURL('image/jpeg', 0.75);
 }
 
@@ -734,9 +740,33 @@ function downloadBlob(blob, name) {
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-function screenshot() {
+function compositeCanvas() {
   renderer.render(scene, camera);
-  renderer.domElement.toBlob(async blob => {
+  const src = renderer.domElement;
+  if (!(ref.src && ref.show)) return src;
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  const cx = c.getContext('2d');
+  const k = src.width / window.innerWidth;
+  const drawRef = () => {
+    // 與 applyRefTransform 的 CSS transform 相同的順序
+    cx.save();
+    cx.globalAlpha = ref.opacity;
+    cx.setTransform(k, 0, 0, k, 0, 0);
+    cx.translate(ref.x, ref.y);
+    cx.rotate(ref.rot);
+    cx.scale(ref.s * (ref.flip ? -1 : 1), ref.s);
+    cx.translate(-ref.w / 2, -ref.h / 2);
+    cx.drawImage(refImg, 0, 0, ref.w, ref.h);
+    cx.restore();
+  };
+  if (ref.front) { cx.drawImage(src, 0, 0); drawRef(); }
+  else { cx.fillStyle = settings.bg; cx.fillRect(0, 0, c.width, c.height); drawRef(); cx.drawImage(src, 0, 0); }
+  return c;
+}
+
+function screenshot() {
+  compositeCanvas().toBlob(async blob => {
     const name = `pose-${Date.now()}.png`;
     const file = new File([blob], name, { type: 'image/png' });
     if (navigator.canShare?.({ files: [file] })) {
@@ -747,6 +777,132 @@ function screenshot() {
     toast('已下載截圖');
   }, 'image/png');
 }
+
+// ---------- 參考照片 ----------
+const refImg = $('refImg');
+
+function applyRefTransform() {
+  refImg.style.opacity = ref.opacity;
+  refImg.style.width = ref.w + 'px';
+  refImg.style.height = ref.h + 'px';
+  const fx = ref.flip ? -1 : 1;
+  // 以照片中心為基準：平移 → 旋轉 → 縮放 → 翻轉
+  refImg.style.transform =
+    `translate(${ref.x}px, ${ref.y}px) rotate(${ref.rot}rad) scale(${ref.s * fx}, ${ref.s}) translate(${-ref.w / 2}px, ${-ref.h / 2}px)`;
+  refImg.classList.toggle('front', ref.front);
+  refImg.classList.toggle('hidden', !(ref.src && ref.show));
+  $('refOpacityVal').textContent = Math.round(ref.opacity * 100) + '%';
+  $('refScaleVal').textContent = Math.round(ref.s / ref.fit * 100) + '%';
+  $('refScale').value = Math.round(ref.s / ref.fit * 100);
+  document.querySelectorAll('#refSheet [data-layer]').forEach(b => b.classList.toggle('on', (b.dataset.layer === 'front') === ref.front));
+  $('btnRef').classList.toggle('on', !!(ref.src && ref.show));
+  applyBg();
+}
+
+function fitRef() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  ref.fit = Math.min(vw / ref.w, vh / ref.h);
+  ref.s = ref.fit; ref.rot = 0;
+  ref.x = vw / 2; ref.y = vh / 2;
+  applyRefTransform();
+}
+
+async function loadRef(file) {
+  if (ref.src) URL.revokeObjectURL(ref.src);
+  ref.src = URL.createObjectURL(file);
+  refImg.src = ref.src;
+  try { await refImg.decode(); } catch { toast('無法讀取這張照片'); return; }
+  ref.w = refImg.naturalWidth; ref.h = refImg.naturalHeight;
+  ref.show = true; ref.flip = false;
+  $('refShow').checked = true;
+  $('refControls').classList.remove('hidden');
+  fitRef();
+  toast('已加入參考照片，旋轉人偶來對齊照片');
+}
+
+function removeRef() {
+  if (ref.src) URL.revokeObjectURL(ref.src);
+  ref.src = null;
+  refImg.removeAttribute('src');
+  $('refControls').classList.add('hidden');
+  setRefEdit(false);
+  applyRefTransform();
+}
+
+// 移動／縮放照片模式：攔截觸控，不讓人偶視角跟著轉
+const refTouch = $('refTouch');
+const pointers = new Map();
+let gesture = null;
+function setRefEdit(on) {
+  refTouch.classList.toggle('hidden', !on);
+  $('refEditBar').classList.toggle('hidden', !on);
+  controls.enabled = !on;
+  if (on) closeSheets();
+}
+function gestureState() {
+  const pts = [...pointers.values()];
+  if (pts.length === 1) return { cx: pts[0].x, cy: pts[0].y, dist: 0, ang: 0, n: 1 };
+  const [a, b] = pts;
+  return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, dist: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x), n: 2 };
+}
+function startGesture() {
+  if (!pointers.size) { gesture = null; return; }
+  gesture = { g: gestureState(), x: ref.x, y: ref.y, s: ref.s, rot: ref.rot };
+}
+refTouch.addEventListener('pointerdown', e => {
+  refTouch.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  startGesture();
+});
+refTouch.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId) || !gesture) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const g = gestureState();
+  if (g.n !== gesture.g.n) { startGesture(); return; }
+  let s1 = gesture.s, r1 = gesture.rot;
+  if (g.n === 2 && gesture.g.dist > 0) {
+    s1 = gesture.s * (g.dist / gesture.g.dist);
+    r1 = gesture.rot + (g.ang - gesture.g.ang);
+  }
+  // 以手指中心為縮放／旋轉中心
+  const k = s1 / gesture.s, dr = r1 - gesture.rot;
+  const ox = gesture.x - gesture.g.cx, oy = gesture.y - gesture.g.cy;
+  const cos = Math.cos(dr), sin = Math.sin(dr);
+  ref.x = g.cx + (ox * cos - oy * sin) * k;
+  ref.y = g.cy + (ox * sin + oy * cos) * k;
+  ref.s = s1; ref.rot = r1;
+  applyRefTransform();
+});
+const endPointer = e => { pointers.delete(e.pointerId); startGesture(); };
+refTouch.addEventListener('pointerup', endPointer);
+refTouch.addEventListener('pointercancel', endPointer);
+refTouch.addEventListener('wheel', e => {
+  e.preventDefault();
+  const k = Math.exp(-e.deltaY * 0.0015);
+  ref.x = e.clientX + (ref.x - e.clientX) * k;
+  ref.y = e.clientY + (ref.y - e.clientY) * k;
+  ref.s *= k;
+  applyRefTransform();
+}, { passive: false });
+
+$('btnRef').onclick = () => toggleSheet('refSheet');
+$('btnRefPick').onclick = () => $('refInput').click();
+$('refInput').onchange = e => { const f = e.target.files[0]; if (f) loadRef(f); e.target.value = ''; };
+$('refShow').onchange = e => { ref.show = e.target.checked; applyRefTransform(); };
+$('refOpacity').oninput = e => { ref.opacity = e.target.value / 100; applyRefTransform(); };
+$('refScale').oninput = e => {
+  const s1 = ref.fit * e.target.value / 100;
+  ref.s = s1;
+  applyRefTransform();
+};
+document.querySelectorAll('#refSheet [data-layer]').forEach(b => {
+  b.onclick = () => { ref.front = b.dataset.layer === 'front'; applyRefTransform(); };
+});
+$('btnRefMove').onclick = () => { if (ref.src) setRefEdit(true); };
+$('btnRefDone').onclick = () => setRefEdit(false);
+$('btnRefFit').onclick = fitRef;
+$('btnRefFlip').onclick = () => { ref.flip = !ref.flip; applyRefTransform(); };
+$('btnRefRemove').onclick = removeRef;
 
 // ---------- UI ----------
 let toastTimer;
@@ -874,4 +1030,4 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 // 給測試/除錯用
-window.__pose = { mannequin, applyPose, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
+window.__pose = { mannequin, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
