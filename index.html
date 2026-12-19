@@ -173,6 +173,11 @@
         <label class="switch-row">顯示照片<input type="checkbox" id="refShow" checked></label>
         <div class="sec-title">透明度 <span id="refOpacityVal"></span></div>
         <div class="persp-row"><input type="range" id="refOpacity" min="0" max="100" step="1" value="60"></div>
+        <div class="sec-title">照片模式</div>
+        <div class="seg" id="refModeSeg">
+          <button data-refmode="world">放在場景中（跟著視角轉動、遠近變化）</button>
+          <button data-refmode="screen">固定在畫面上（不隨視角改變）</button>
+        </div>
         <div class="sec-title">位置</div>
         <div class="seg">
           <button data-layer="back">照片在人偶後面（當背景）</button>
@@ -185,8 +190,10 @@
           <button id="btnRefFit">重設位置</button>
           <button id="btnRefFlip">左右翻轉</button>
           <button id="btnRefRemove">移除照片</button>
+          <button id="btnRefFace" class="world-only">轉向面對我</button>
+          <button id="btnRefBack" class="world-only">回到放置時的視角</button>
         </div>
-        <p class="hint">照片在後面時，人偶的影子會投射在照片上；可以在「視野」關掉地面網格讓畫面更乾淨。</p>
+        <p class="hint">「放在場景中」時，照片像一塊浮在半空的板子，轉動視角會看到它的側面或背面；按「移動／縮放照片」時照片會先轉成面向你，調好後再放回場景。<br>照片在後面時，可以在「視野」關掉地面網格讓畫面更乾淨。</p>
       </div>
     </div>
   </section>

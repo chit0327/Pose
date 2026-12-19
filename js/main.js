@@ -14,10 +14,13 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  skeleton: true, onlyVisible: true, model: 'full', hands: true,
+  skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
-const ref = { src: null, show: true, front: false, opacity: 0.6, x: 0, y: 0, s: 1, fit: 1, rot: 0, flip: false, w: 0, h: 0 };
+const ref = {
+  src: null, show: true, front: false, opacity: 0.6, x: 0, y: 0, s: 1, fit: 1, rot: 0, flip: false, w: 0, h: 0,
+  mode: 'screen', mesh: null, ws: 1, wsFit: 1, depth: 3, view: null, // view＝放置時的相機視角
+};
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
 // ---------- Three.js 場景 ----------
@@ -84,7 +87,7 @@ function updateLight() {
 
 function applyBg() {
   // 參考照片在後面時，3D 畫面要透明才看得到照片
-  const refBehind = ref.src && ref.show && !ref.front;
+  const refBehind = ref.src && ref.show && !ref.front && ref.mode === 'screen';
   scene.background = refBehind ? null : new THREE.Color(settings.bg);
   document.body.style.background = settings.bg;
   const light = new THREE.Color(settings.bg).getHSL({}).l > 0.5;
@@ -743,7 +746,7 @@ function downloadBlob(blob, name) {
 function compositeCanvas() {
   renderer.render(scene, camera);
   const src = renderer.domElement;
-  if (!(ref.src && ref.show)) return src;
+  if (!(ref.src && ref.show) || ref.mode === 'world') return src; // 場景模式的照片已畫在 3D 畫面裡
   const c = document.createElement('canvas');
   c.width = src.width; c.height = src.height;
   const cx = c.getContext('2d');
@@ -781,7 +784,77 @@ function screenshot() {
 // ---------- 參考照片 ----------
 const refImg = $('refImg');
 
+// --- 場景模式：照片是一塊 3D 平面 ---
+function refMesh() {
+  if (!ref.mesh) {
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true, side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
+    });
+    ref.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    ref.mesh.visible = false;
+    scene.add(ref.mesh);
+  }
+  return ref.mesh;
+}
+function setRefTexture() {
+  const m = refMesh();
+  m.material.map?.dispose();
+  const tex = new THREE.Texture(refImg);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  m.material.map = tex;
+  m.material.needsUpdate = true;
+}
+const camBasis = () => ({
+  fwd: camera.getWorldDirection(new THREE.Vector3()),
+  right: new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion),
+  up: new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion),
+});
+// 在相機前方深度 D 的平面上，一個螢幕像素等於多少公尺
+const pxUnit = D => (2 * D * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / window.innerHeight;
+function defaultDepth() {
+  const dist = camera.position.distanceTo(controls.target);
+  return ref.front ? dist * 0.55 : dist + 1.2;
+}
+
+// 螢幕上的照片 → 放進場景（從目前視角看起來完全一樣）
+function anchorToWorld(depth = defaultDepth()) {
+  controls.update();
+  camera.updateMatrixWorld();
+  const m = refMesh();
+  const { fwd, right, up } = camBasis();
+  const u = pxUnit(depth);
+  m.position.copy(camera.position)
+    .addScaledVector(fwd, depth)
+    .addScaledVector(right, (ref.x - window.innerWidth / 2) * u)
+    .addScaledVector(up, -(ref.y - window.innerHeight / 2) * u);
+  m.quaternion.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -ref.rot));
+  ref.ws = ref.s * u;
+  ref.wsFit = ref.fit * u;
+  ref.depth = depth;
+  ref.view = { pos: camera.position.clone(), target: controls.target.clone() };
+}
+
+// 場景中的照片 → 換算成螢幕上的位置（會變成面向相機）
+function worldToScreen() {
+  controls.update();
+  camera.updateMatrixWorld();
+  const m = refMesh();
+  const { fwd, right, up } = camBasis();
+  const rel = m.position.clone().sub(camera.position);
+  const depth = Math.max(0.05, rel.dot(fwd));
+  const u = pxUnit(depth);
+  ref.x = window.innerWidth / 2 + rel.dot(right) / u;
+  ref.y = window.innerHeight / 2 - rel.dot(up) / u;
+  ref.s = ref.ws / u;
+  const pUp = new THREE.Vector3(0, 1, 0).applyQuaternion(m.quaternion);
+  ref.rot = Math.atan2(pUp.dot(right), pUp.dot(up));
+  ref.depth = depth;
+}
+
 function applyRefTransform() {
+  const visible = !!(ref.src && ref.show);
+  const world = ref.mode === 'world';
   refImg.style.opacity = ref.opacity;
   refImg.style.width = ref.w + 'px';
   refImg.style.height = ref.h + 'px';
@@ -790,13 +863,37 @@ function applyRefTransform() {
   refImg.style.transform =
     `translate(${ref.x}px, ${ref.y}px) rotate(${ref.rot}rad) scale(${ref.s * fx}, ${ref.s}) translate(${-ref.w / 2}px, ${-ref.h / 2}px)`;
   refImg.classList.toggle('front', ref.front);
-  refImg.classList.toggle('hidden', !(ref.src && ref.show));
+  refImg.classList.toggle('hidden', !visible || world);
+  if (ref.mesh || world) {
+    const m = refMesh();
+    m.visible = visible && world;
+    m.material.opacity = ref.opacity;
+    m.scale.set(ref.w * ref.ws * fx, ref.h * ref.ws, 1);
+    // 「蓋在上面」永遠畫在人偶前面；「在後面」按真實深度，轉到背後時照片也可能擋住人偶
+    m.material.depthTest = !ref.front;
+    m.renderOrder = ref.front ? 999 : -1;
+  }
+  const pct = world ? ref.ws / ref.wsFit : ref.s / ref.fit;
   $('refOpacityVal').textContent = Math.round(ref.opacity * 100) + '%';
-  $('refScaleVal').textContent = Math.round(ref.s / ref.fit * 100) + '%';
-  $('refScale').value = Math.round(ref.s / ref.fit * 100);
+  $('refScaleVal').textContent = Math.round(pct * 100) + '%';
+  $('refScale').value = Math.round(pct * 100);
   document.querySelectorAll('#refSheet [data-layer]').forEach(b => b.classList.toggle('on', (b.dataset.layer === 'front') === ref.front));
-  $('btnRef').classList.toggle('on', !!(ref.src && ref.show));
+  document.querySelectorAll('#refSheet [data-refmode]').forEach(b => b.classList.toggle('on', b.dataset.refmode === ref.mode));
+  $('refSheet').classList.toggle('world', world);
+  $('btnRef').classList.toggle('on', visible);
   applyBg();
+}
+
+function setRefMode(mode) {
+  if (mode === ref.mode) return;
+  if (ref.src) {
+    if (mode === 'world') anchorToWorld();
+    else worldToScreen();
+  }
+  ref.mode = mode;
+  settings.refMode = mode;
+  saveSettings();
+  applyRefTransform();
 }
 
 function fitRef() {
@@ -804,6 +901,7 @@ function fitRef() {
   ref.fit = Math.min(vw / ref.w, vh / ref.h);
   ref.s = ref.fit; ref.rot = 0;
   ref.x = vw / 2; ref.y = vh / 2;
+  if (ref.mode === 'world') anchorToWorld();
   applyRefTransform();
 }
 
@@ -813,6 +911,7 @@ async function loadRef(file) {
   refImg.src = ref.src;
   try { await refImg.decode(); } catch { toast('無法讀取這張照片'); return; }
   ref.w = refImg.naturalWidth; ref.h = refImg.naturalHeight;
+  setRefTexture();
   ref.show = true; ref.flip = false;
   $('refShow').checked = true;
   $('refControls').classList.remove('hidden');
@@ -824,6 +923,7 @@ function removeRef() {
   if (ref.src) URL.revokeObjectURL(ref.src);
   ref.src = null;
   refImg.removeAttribute('src');
+  if (ref.mesh) ref.mesh.visible = false;
   $('refControls').classList.add('hidden');
   setRefEdit(false);
   applyRefTransform();
@@ -833,7 +933,19 @@ function removeRef() {
 const refTouch = $('refTouch');
 const pointers = new Map();
 let gesture = null;
+let editFromWorld = false;
 function setRefEdit(on) {
+  if (on && ref.mode === 'world') {
+    worldToScreen();
+    editFromWorld = true;
+    ref.mode = 'screen';
+    applyRefTransform();
+  } else if (!on && editFromWorld) {
+    editFromWorld = false;
+    ref.mode = 'world';
+    anchorToWorld(ref.depth);
+    applyRefTransform();
+  }
   refTouch.classList.toggle('hidden', !on);
   $('refEditBar').classList.toggle('hidden', !on);
   controls.enabled = !on;
@@ -885,18 +997,29 @@ refTouch.addEventListener('wheel', e => {
   applyRefTransform();
 }, { passive: false });
 
-$('btnRef').onclick = () => toggleSheet('refSheet');
+ref.mode = settings.refMode === 'screen' ? 'screen' : 'world';
+$('btnRef').onclick = () => { applyRefTransform(); toggleSheet('refSheet'); };
 $('btnRefPick').onclick = () => $('refInput').click();
 $('refInput').onchange = e => { const f = e.target.files[0]; if (f) loadRef(f); e.target.value = ''; };
 $('refShow').onchange = e => { ref.show = e.target.checked; applyRefTransform(); };
 $('refOpacity').oninput = e => { ref.opacity = e.target.value / 100; applyRefTransform(); };
 $('refScale').oninput = e => {
-  const s1 = ref.fit * e.target.value / 100;
-  ref.s = s1;
+  if (ref.mode === 'world') ref.ws = ref.wsFit * e.target.value / 100;
+  else ref.s = ref.fit * e.target.value / 100;
   applyRefTransform();
 };
+document.querySelectorAll('#refSheet [data-refmode]').forEach(b => { b.onclick = () => setRefMode(b.dataset.refmode); });
+$('btnRefFace').onclick = () => { worldToScreen(); anchorToWorld(ref.depth); applyRefTransform(); };
+$('btnRefBack').onclick = () => { if (ref.view) animateCamera(ref.view.pos, ref.view.target); };
 document.querySelectorAll('#refSheet [data-layer]').forEach(b => {
-  b.onclick = () => { ref.front = b.dataset.layer === 'front'; applyRefTransform(); };
+  b.onclick = () => {
+    const front = b.dataset.layer === 'front';
+    if (front === ref.front) return;
+    ref.front = front;
+    // 場景模式：在目前畫面位置不變的前提下，把照片移到人偶前面或後面的深度
+    if (ref.mode === 'world' && ref.src) { worldToScreen(); anchorToWorld(); }
+    applyRefTransform();
+  };
 });
 $('btnRefMove').onclick = () => { if (ref.src) setRefEdit(true); };
 $('btnRefDone').onclick = () => setRefEdit(false);
