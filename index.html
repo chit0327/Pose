@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#1b1d21">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>姿勢人偶｜相機動作捕捉繪畫參考</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+      "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="stage"></div>
+
+  <header id="topbar">
+    <div class="brand">姿勢人偶</div>
+    <div id="status">點「相機」開始捕捉動作</div>
+  </header>
+
+  <!-- 相機預覽（子母畫面） -->
+  <div id="pip" class="hidden">
+    <video id="video" playsinline muted></video>
+    <img id="photo" alt="" class="hidden">
+    <canvas id="overlay"></canvas>
+    <button id="btnFlip" class="pip-btn left" title="切換前後鏡頭" disabled>🔄</button>
+    <button id="pipToggle" class="pip-btn" title="縮放預覽">⤢</button>
+  </div>
+
+  <div id="countdown" class="hidden"></div>
+  <div id="flash"></div>
+  <div id="toast"></div>
+
+  <!-- 視角快捷鍵 -->
+  <div id="views">
+    <button data-view="front">正面</button>
+    <button data-view="side">側面</button>
+    <button data-view="back">背面</button>
+    <button data-view="top">俯視</button>
+    <button data-view="low">仰視</button>
+  </div>
+
+  <nav id="toolbar">
+    <button id="btnCamera"><span class="ic">📷</span><span>相機</span></button>
+    <button id="btnFreeze" disabled><span class="ic">⏸</span><span>凍結</span></button>
+    <button id="btnTimer" disabled><span class="ic">⏱</span><span id="timerLabel">倒數 5s</span></button>
+    <button id="btnPhoto"><span class="ic">🖼</span><span>從照片</span></button>
+    <button id="btnSave"><span class="ic">💾</span><span>存姿勢</span></button>
+    <button id="btnGallery"><span class="ic">📚</span><span>姿勢庫</span></button>
+    <button id="btnShot"><span class="ic">📸</span><span>截圖</span></button>
+    <button id="btnSettings"><span class="ic">⚙️</span><span>設定</span></button>
+  </nav>
+  <input id="fileInput" type="file" accept="image/*" hidden>
+
+  <!-- 設定面板 -->
+  <section id="settings" class="sheet hidden">
+    <div class="sheet-head"><h2>設定</h2><button class="close" data-close="settings">✕</button></div>
+    <div class="sheet-body">
+      <label class="row">人偶比例
+        <select id="optPreset"></select>
+      </label>
+      <label class="row">材質
+        <select id="optMaterial"></select>
+      </label>
+      <label class="row check"><input type="checkbox" id="optGuides" checked> 顯示結構線（頭部十字線、軀幹中線）</label>
+      <label class="row check"><input type="checkbox" id="optMirror"> 鏡像（像照鏡子一樣）</label>
+      <label class="row">動作平滑 <span id="valSmooth"></span>
+        <input type="range" id="optSmooth" min="0" max="0.9" step="0.05" value="0.55">
+      </label>
+      <label class="row">倒數秒數
+        <select id="optTimer"><option value="3">3 秒</option><option value="5" selected>5 秒</option><option value="10">10 秒</option></select>
+      </label>
+      <hr>
+      <label class="row">光源方向 <span id="valLightAz"></span>
+        <input type="range" id="optLightAz" min="-180" max="180" step="1" value="35">
+      </label>
+      <label class="row">光源高度 <span id="valLightEl"></span>
+        <input type="range" id="optLightEl" min="5" max="89" step="1" value="50">
+      </label>
+      <label class="row">透視強度（鏡頭焦距） <span id="valFov"></span>
+        <input type="range" id="optFov" min="10" max="90" step="1" value="35">
+      </label>
+      <label class="row check"><input type="checkbox" id="optShadow" checked> 投射陰影</label>
+      <label class="row check"><input type="checkbox" id="optGrid" checked> 顯示地面格線</label>
+      <label class="row">背景
+        <select id="optBg">
+          <option value="#2a2d33">深灰</option>
+          <option value="#e9e6df">米白</option>
+          <option value="#ffffff">純白</option>
+          <option value="#000000">黑色</option>
+          <option value="#00b140">綠幕</option>
+        </select>
+      </label>
+      <hr>
+      <label class="row check"><input type="checkbox" id="optSkeleton" checked> 在相機畫面上顯示骨架</label>
+      <label class="row check"><input type="checkbox" id="optVisible" checked> 只更新看得見的身體部位（半身入鏡時保持下半身）</label>
+      <label class="row">偵測模型
+        <select id="optModel">
+          <option value="lite">輕量（較快）</option>
+          <option value="full" selected>標準</option>
+          <option value="heavy">高精度（較慢）</option>
+        </select>
+      </label>
+      <button id="btnReset" class="wide">重設為站姿</button>
+      <p class="hint">提示：拖曳旋轉視角、雙指縮放、雙指拖曳平移。倒數功能可讓你把手機放好後再擺姿勢。</p>
+    </div>
+  </section>
+
+  <!-- 姿勢庫 -->
+  <section id="gallery" class="sheet hidden">
+    <div class="sheet-head"><h2>姿勢庫</h2><button class="close" data-close="gallery">✕</button></div>
+    <div class="sheet-body">
+      <div id="galleryGrid"></div>
+      <div class="gallery-actions">
+        <button id="btnExport">匯出全部（JSON）</button>
+        <button id="btnImport">匯入</button>
+        <input id="importInput" type="file" accept="application/json,.json" hidden>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

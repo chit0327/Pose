@@ -1,0 +1,9 @@
+{
+  "name": "姿勢人偶：相機動作捕捉繪畫參考",
+  "short_name": "姿勢人偶",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1b1d21",
+  "theme_color": "#1b1d21",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
