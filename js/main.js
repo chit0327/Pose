@@ -16,7 +16,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  tiltPitch: 0, tiltRoll: 0, modelKind: 'builtin', skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, figure: 'male', skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -76,18 +76,24 @@ gridYZ.position.y = 8 * HEAD;
 scene.add(grid, gridXY, gridYZ);
 
 let mannequin = new Mannequin(scene);
-const GLB_URL = 'models/mannequin.glb';
+// 骨架人偶（MakeHuman CC0 基礎網格，Mixamo 骨骼命名）
+const FIGURES = { male: 'models/mannequin.glb', female: 'models/mannequin-female.glb' };
+let figure = 'builtin', customBuf = null;
+if (settings.figure !== 'builtin') mannequin.root.visible = false; // 載入骨架人偶前先不顯示內建人偶
 
-// 切換人偶模型：內建（程式產生的木偶）或 GLB 骨架模型（Mixamo 命名）
+// 切換人偶模型：'male' / 'female'（骨架人偶）、'builtin'（程式產生的木偶）、'custom'（自己的 GLB，source 為 ArrayBuffer）
 async function switchModel(kind, source) {
+  if (kind === 'glb') kind = 'male';
   const old = mannequin;
   let next;
   if (kind === 'builtin') next = new Mannequin(scene);
   else {
     next = new GltfMannequin(scene);
+    next.root.visible = false;
     setModelInfo('載入模型中…');
     try {
-      const report = await next.load(source || GLB_URL);
+      const report = await next.load(source || FIGURES[kind] || FIGURES.male);
+      next.root.visible = true;
       setModelInfo(`已對應 ${report.found}/${report.total} 根骨骼` + (report.missing.length ? `（缺少：${report.missing.slice(0, 6).join('、')}${report.missing.length > 6 ? '…' : ''}）` : ''));
       console.table?.(report);
     } catch (e) {
@@ -95,7 +101,8 @@ async function switchModel(kind, source) {
       next.dispose();
       setModelInfo('載入失敗：' + e.message);
       toast('模型載入失敗：' + e.message, 4000);
-      $('optModel3d').value = old.kind === 'gltf' ? 'glb' : 'builtin';
+      $('optModel3d').value = figure;
+      old.root.visible = true;
       return false;
     }
   }
@@ -107,6 +114,7 @@ async function switchModel(kind, source) {
   scene.remove(old.root);
   old.dispose?.();
   mannequin = next;
+  figure = kind === 'custom' ? 'custom-loaded' : kind;
   mannequin.update(smoothPose);
   $('optPreset').disabled = mannequin.kind === 'gltf';
   $('optGuides').disabled = mannequin.kind === 'gltf';
@@ -1370,19 +1378,29 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 syncTiltUI();
-$('optModel3d').value = settings.modelKind === 'glb' ? 'glb' : 'builtin';
+if (!['male', 'female', 'builtin'].includes(settings.figure)) settings.figure = 'male';
+$('optModel3d').value = settings.figure;
 $('optModel3d').addEventListener('change', async e => {
   const v = e.target.value;
-  if (v === 'custom') { $('glbInput').click(); e.target.value = mannequin.kind === 'gltf' ? 'glb' : 'builtin'; return; }
-  if (await switchModel(v === 'glb' ? 'glb' : 'builtin')) { settings.modelKind = v; saveSettings(); }
+  if (v === 'custom') { e.target.value = figure; $('glbInput').click(); return; }
+  if (v === 'custom-loaded') { await switchModel('custom', customBuf); return; }
+  if (await switchModel(v)) { settings.figure = v; saveSettings(); }
 });
 $('glbInput').onchange = async e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  if (await switchModel('glb', await f.arrayBuffer())) toast('已載入自己的模型：' + f.name);
+  const buf = await f.arrayBuffer();
+  if (await switchModel('custom', buf)) {
+    customBuf = buf;
+    toast('已載入自己的模型：' + f.name);
+    const sel = $('optModel3d');
+    if (![...sel.options].some(o => o.value === 'custom-loaded')) sel.add(new Option('自己的模型：' + f.name, 'custom-loaded'), sel.options.length - 1);
+    else [...sel.options].find(o => o.value === 'custom-loaded').text = '自己的模型：' + f.name;
+    sel.value = figure;
+  }
 };
-if (settings.modelKind === 'glb') switchModel('glb');
+if (settings.figure !== 'builtin') switchModel(settings.figure);
 
 // 給測試/除錯用
 window.__pose = { get mannequin() { return mannequin; }, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };

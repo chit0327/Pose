@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:glb": "node tools/build-mannequin-glb.mjs"
+    "fetch:makehuman": "bash tools/fetch-makehuman.sh",
+    "build:glb": "node tools/build-mannequin-glb.mjs --preset male models/mannequin.glb && node tools/build-mannequin-glb.mjs --preset female models/mannequin-female.glb"
   },
   "devDependencies": {
     "three": "0.187.0"
