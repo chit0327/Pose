@@ -393,9 +393,16 @@ function upInPose() {
   // 後鏡頭往螢幕背面看；前鏡頭往螢幕前方看，影像左右也相反
   return facing === 'user' ? new THREE.Vector3(-ix, iy, -v.z) : new THREE.Vector3(ix, iy, v.z);
 }
+// 實測：MediaPipe 的 3D 姿勢本身就會把「往上仰拍」的人當成站直（仰角 0–25° 幾乎不受影響），
+// 但畫面左右傾斜時，姿勢會跟著整個歪掉。所以只校正左右傾斜（繞鏡頭光軸轉），不校正仰角。
 function updateAutoQ() {
   if (!grav.up) return;
-  autoQ.setFromUnitVectors(upInPose().normalize(), new THREE.Vector3(0, 1, 0));
+  const u = upInPose();
+  const len = Math.hypot(u.x, u.y);
+  // iPad 幾乎平放時左右方向不可靠：漸漸停止校正
+  const k = THREE.MathUtils.smoothstep(len, 0.25, 0.5);
+  const roll = Math.atan2(u.x, u.y) * k;
+  autoQ.setFromAxisAngle(new THREE.Vector3(0, 0, 1), roll);
   updateTilt();
   showLevel();
 }
@@ -409,9 +416,12 @@ function showLevel(force) {
   if (!settings.autoLevel) { el.textContent = '自動水平已關閉'; return; }
   if (!grav.up) { el.textContent = grav.asked ? '沒有收到重力感應資料（電腦沒有感應器，或權限被拒絕）' : '開啟相機後會啟用重力感應'; return; }
   const u = upInPose().normalize();
-  const pitch = THREE.MathUtils.radToDeg(Math.atan2(-u.z, u.y));   // 正＝鏡頭往上仰
-  const roll = THREE.MathUtils.radToDeg(Math.atan2(-u.x, u.y));
-  el.textContent = `重力感應：鏡頭${pitch >= 0 ? '仰' : '俯'} ${Math.abs(pitch).toFixed(0)}°、左右 ${Math.round(roll) + 0}°（已自動校正）`;
+  const pitch = Math.round(THREE.MathUtils.radToDeg(Math.atan2(-u.z, Math.hypot(u.x, u.y))));   // 正＝鏡頭往上仰
+  const roll = Math.round(THREE.MathUtils.radToDeg(Math.atan2(-u.x, u.y))) + 0;
+  const flat = Math.hypot(u.x, u.y) < 0.5;
+  el.textContent = flat
+    ? `重力感應：iPad 幾乎平放（仰 ${pitch}°），無法判斷左右。請把 iPad 立起來，斜靠在東西上。`
+    : `重力感應：左右傾斜 ${roll}°（已自動扶正）；鏡頭${pitch >= 0 ? '仰' : '俯'} ${Math.abs(pitch)}°` + (Math.abs(pitch) > 30 ? '——角度太大，請把 iPad 立直一點' : '（不需校正）');
 }
 function onOrient(e) {
   if (e.beta == null || e.gamma == null) return;
