@@ -17,7 +17,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  tiltPitch: 0, tiltRoll: 0, figure: 'male', skeleton: true, onlyVisible: true, contacts: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, autoLevel: true, figure: 'male', skeleton: true, onlyVisible: true, contacts: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -365,11 +365,79 @@ resize();
 
 // ---------- 鏡頭傾斜校正 ----------
 // 偵測結果的方向以鏡頭為準；鏡頭傾斜時把整組座標轉回來（先側傾 Z，再俯仰 X）
-const tiltQ = new THREE.Quaternion();
+const tiltQ = new THREE.Quaternion();   // 最終套用的旋轉＝手動微調 × 自動水平
+const manualQ = new THREE.Quaternion();
+const autoQ = new THREE.Quaternion();   // 由重力感應算出的水平校正
 function updateTilt() {
   const d = THREE.MathUtils.degToRad;
-  tiltQ.setFromEuler(new THREE.Euler(d(settings.tiltPitch), 0, d(settings.tiltRoll), 'XYZ'));
+  manualQ.setFromEuler(new THREE.Euler(d(settings.tiltPitch), 0, d(settings.tiltRoll), 'XYZ'));
+  tiltQ.copy(manualQ);
+  if (levelActive()) tiltQ.multiply(autoQ);
 }
+
+// ---- 自動水平：用平板／手機的重力感應知道鏡頭往上仰多少、歪多少 ----
+// 裝置座標：x＝螢幕右、y＝螢幕上、z＝從螢幕指出來
+const grav = { up: null, at: 0, asked: false, granted: false };
+function levelActive() {
+  return settings.autoLevel && grav.up && performance.now() - grav.at < 3000;
+}
+function screenAngle() {
+  const a = screen.orientation?.angle ?? window.orientation ?? 0;
+  return THREE.MathUtils.degToRad(+a || 0);
+}
+// 把裝置座標的「上」轉成姿勢座標（x＝影像右、y＝影像上、z＝朝向鏡頭）
+function upInPose() {
+  const v = grav.up, t = screenAngle();
+  const ix = v.x * Math.cos(t) - v.y * Math.sin(t);
+  const iy = v.x * Math.sin(t) + v.y * Math.cos(t);
+  // 後鏡頭往螢幕背面看；前鏡頭往螢幕前方看，影像左右也相反
+  return facing === 'user' ? new THREE.Vector3(-ix, iy, -v.z) : new THREE.Vector3(ix, iy, v.z);
+}
+function updateAutoQ() {
+  if (!grav.up) return;
+  autoQ.setFromUnitVectors(upInPose().normalize(), new THREE.Vector3(0, 1, 0));
+  updateTilt();
+  showLevel();
+}
+let levelShownAt = 0;
+function showLevel(force) {
+  const el = $('levelInfo');
+  if (!el) return;
+  const now = performance.now();
+  if (!force && now - levelShownAt < 300) return;
+  levelShownAt = now;
+  if (!settings.autoLevel) { el.textContent = '自動水平已關閉'; return; }
+  if (!grav.up) { el.textContent = grav.asked ? '沒有收到重力感應資料（電腦沒有感應器，或權限被拒絕）' : '開啟相機後會啟用重力感應'; return; }
+  const u = upInPose().normalize();
+  const pitch = THREE.MathUtils.radToDeg(Math.atan2(-u.z, u.y));   // 正＝鏡頭往上仰
+  const roll = THREE.MathUtils.radToDeg(Math.atan2(-u.x, u.y));
+  el.textContent = `重力感應：鏡頭${pitch >= 0 ? '仰' : '俯'} ${Math.abs(pitch).toFixed(0)}°、左右 ${Math.round(roll) + 0}°（已自動校正）`;
+}
+function onOrient(e) {
+  if (e.beta == null || e.gamma == null) return;
+  grav.granted = true;
+  const d = THREE.MathUtils.degToRad, b = d(e.beta), g = d(e.gamma);
+  const u = new THREE.Vector3(-Math.sin(g) * Math.cos(b), Math.sin(b), Math.cos(g) * Math.cos(b));
+  // 輕度平滑：放著不動時很穩，拿起來移動也能很快跟上
+  if (!grav.up || grav.up.angleTo(u) > 0.35) grav.up = u; else grav.up.lerp(u, 0.15).normalize();
+  grav.at = performance.now();
+  updateAutoQ();
+}
+// iOS 13+ 需要在使用者點擊時要求權限
+async function requestLevel() {
+  if (!settings.autoLevel || grav.asked || typeof DeviceOrientationEvent === 'undefined') return;
+  grav.asked = true;
+  try {
+    window.addEventListener('deviceorientation', onOrient);
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r === 'denied') toast('未允許「動作與方向」權限，自動水平無法使用', 3500);
+    }
+  } catch (e) { console.warn(e); }
+  showLevel(true);
+}
+addEventListener('orientationchange', () => setTimeout(updateAutoQ, 300));
+screen.orientation?.addEventListener?.('change', () => setTimeout(updateAutoQ, 300));
 updateTilt();
 // 只套用在即時相機；照片是別的相機拍的，不校正
 const camVec = p => new THREE.Vector3(p.x, -p.y, -p.z).applyQuaternion(tiltQ);
@@ -381,7 +449,8 @@ function collectCalib(res, now) {
   if (!calib || calib.phase !== 'collect') return;
   const w = res?.worldLandmarks?.[0], img = res?.landmarks?.[0];
   if (!w) return;
-  const v = i => new THREE.Vector3(w[i].x, -w[i].y, -w[i].z);
+  // 有自動水平時，手動校正只補剩下的誤差
+  const v = i => { const p = new THREE.Vector3(w[i].x, -w[i].y, -w[i].z); return levelActive() ? p.applyQuaternion(autoQ) : p; };
   const sh = v(11).add(v(12)).multiplyScalar(0.5);
   const anklesOk = (img[27].visibility ?? 1) > 0.5 && (img[28].visibility ?? 1) > 0.5;
   const base = anklesOk ? v(27).add(v(28)) : v(23).add(v(24));
@@ -665,6 +734,7 @@ async function startCamera() {
   }
   if (!navigator.mediaDevices?.getUserMedia) { toast('這個瀏覽器不支援相機'); return; }
   stopCamera();
+  await requestLevel();
   try {
     setStatus('開啟相機中…');
     stream = await navigator.mediaDevices.getUserMedia({
@@ -1349,7 +1419,7 @@ function toggleSheet(id) {
 document.querySelectorAll('[data-close]').forEach(b => { b.onclick = closeSheets; });
 
 $('btnCamera').onclick = () => (stream ? (stopCamera(), setStatus('相機已關閉'), pip.classList.add('hidden')) : startCamera());
-$('btnFlip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+$('btnFlip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; updateAutoQ(); startCamera(); };
 $('btnFreeze').onclick = () => setFrozen(!frozen);
 $('btnTimer').onclick = runTimer;
 $('btnPhoto').onclick = () => $('fileInput').click();
@@ -1409,6 +1479,8 @@ bindSetting('optMirror', 'mirror', v => mannequin.setMirror(v), { type: 'checked
 bindSetting('optSmooth', 'smooth', null, { label: 'valSmooth', fmt: v => Math.round(v * 100) + '%' });
 bindSetting('optTiltPitch', 'tiltPitch', updateTilt, { label: 'valTiltPitch', fmt: v => v + '°' });
 bindSetting('optTiltRoll', 'tiltRoll', updateTilt, { label: 'valTiltRoll', fmt: v => v + '°' });
+bindSetting('optAutoLevel', 'autoLevel', v => { if (v) requestLevel(); updateTilt(); showLevel(true); }, { type: 'checked' });
+showLevel(true);
 $('btnCalib').onclick = startCalib;
 $('btnTiltReset').onclick = () => { settings.tiltPitch = 0; settings.tiltRoll = 0; saveSettings(); syncTiltUI(); updateTilt(); toast('已清除傾斜校正'); };
 bindSetting('optStill', 'autoStill', v => { resetStill(); if (v) toast(`動起來擺好姿勢，靜止 ${settings.stillSec} 秒就會自動凍結`); }, { type: 'checked' });
@@ -1522,4 +1594,4 @@ $('glbInput').onchange = async e => {
 if (settings.figure !== 'builtin') switchModel(settings.figure);
 
 // 給測試/除錯用
-window.__pose = { get mannequin() { return mannequin; }, contacts, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
+window.__pose = { get mannequin() { return mannequin; }, contacts, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings, grav, tiltQ, onOrient };
