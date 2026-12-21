@@ -57,6 +57,8 @@ scene.add(fillLight);
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.ShadowMaterial({ opacity: 0.28 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
+ground.material.depthWrite = false; // 不寫入深度，否則會蓋住同高度的地面網格
+ground.renderOrder = -1;
 scene.add(ground);
 // 網格：每一格＝一個頭高
 function makeGrid(cells, color) {
@@ -66,7 +68,8 @@ function makeGrid(cells, color) {
   g.material.depthWrite = false;
   return g;
 }
-const grid = makeGrid(40, 0x777777);           // XZ 地面
+const grid = makeGrid(40, 0x8a8f99);           // XZ 地面
+grid.position.y = 0.002; // 稍微高於陰影地面，避免 z-fighting
 const gridXY = makeGrid(16, 0x4fc3ff);          // XY 正面
 gridXY.rotation.x = Math.PI / 2;
 gridXY.position.y = 8 * HEAD;
@@ -140,8 +143,8 @@ function applyBg() {
   scene.background = refBehind ? null : new THREE.Color(settings.bg);
   document.body.style.background = settings.bg;
   const light = new THREE.Color(settings.bg).getHSL({}).l > 0.5;
-  grid.material.color.set(light ? 0x999999 : 0x777777);
-  grid.material.opacity = light ? 0.5 : 0.35;
+  grid.material.color.set(light ? 0x8a8a8a : 0x8a8f99);
+  grid.material.opacity = light ? 0.6 : 0.55;
 }
 
 // ---------- 視角 ----------
@@ -428,7 +431,9 @@ function applyPose(arr, hands) {
 }
 
 // ---------- 手指 ----------
-const HAND_LOST_MS = 600; // 超過這個時間沒看到手，手掌方向改回用全身姿勢估算
+const HAND_LOST_BASE = 600; // 超過這個時間沒看到手，手掌方向改回用全身姿勢估算
+// 每隻手大約每 2～4 格才更新一次，畫面慢時要等久一點，否則手掌方向會一直跳來跳去
+const handLostMs = () => Math.max(HAND_LOST_BASE, 6000 / Math.max(fps, 1));
 const newHandState = s => ({
   x: null, y: null, lastSeen: -1e9,
   dirs: defaultHand(s).dirs.map(f => f.map(v => new THREE.Vector3(...v))),
@@ -467,8 +472,13 @@ function assignHands(handRes, poseRes) {
 }
 
 function ingestHands(handRes, poseRes, now, instant = false) {
-  if (handRes?.worldLandmarks?.length) {
-    const assigned = assignHands(handRes, poseRes);
+  if (handRes?.worldLandmarks?.length) ingestAssigned(assignHands(handRes, poseRes), now, instant);
+  pushHands(now);
+}
+
+// 把已經分配好左右的手（{ l: { w: worldLandmarks }, r: … }）寫進手部狀態
+function ingestAssigned(assigned, now, instant = false) {
+  {
     const a = instant ? 1 : 1 - settings.smooth * 0.8;
     for (const s of ['l', 'r']) {
       const c = assigned[s];
@@ -479,7 +489,7 @@ function ingestHands(handRes, poseRes, now, instant = false) {
       const X = X0.addScaledVector(Y, -X0.dot(Y)).normalize();
       const Z = new THREE.Vector3().crossVectors(X, Y);
       const st = handState[s];
-      const fresh = !st.x || instant || now - st.lastSeen > HAND_LOST_MS;
+      const fresh = !st.x || instant || now - st.lastSeen > handLostMs();
       if (fresh) { st.x = X.clone(); st.y = Y.clone(); }
       else { st.x.lerp(X, a).normalize(); st.y.lerp(Y, a).normalize(); }
       FINGER_CHAINS.forEach((ch, f) => {
@@ -492,14 +502,55 @@ function ingestHands(handRes, poseRes, now, instant = false) {
       st.lastSeen = now;
     }
   }
-  pushHands(now);
 }
+
+// ---------- 手部特寫偵測：依全身姿勢的手腕位置裁切，每隻手各自偵測 ----------
+// 全身入鏡時手在畫面中很小，整張畫面偵測常常找不到，或把別的東西誤認成手、配錯左右。
+// 先用全身姿勢找出手的位置，裁切放大後再偵測（同 MediaPipe Holistic 的作法）。
+const cropCanvas = document.createElement('canvas');
+cropCanvas.width = cropCanvas.height = 256;
+const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: false });
+const HAND_IDX = { l: { elb: 13, wr: 15, pinky: 17, index: 19, label: 'Right' }, r: { elb: 14, wr: 16, pinky: 18, index: 20, label: 'Left' } };
+function handCropRect(lm, s, W, H) {
+  const k = HAND_IDX[s];
+  const P = i => [lm[i].x * W, lm[i].y * H];
+  if ((lm[k.wr].visibility ?? 1) < 0.3) return null;
+  const E = P(k.elb), Wr = P(k.wr), K = [(P(k.index)[0] + P(k.pinky)[0]) / 2, (P(k.index)[1] + P(k.pinky)[1]) / 2];
+  const fore = Math.hypot(Wr[0] - E[0], Wr[1] - E[1]);
+  const palm = Math.hypot(K[0] - Wr[0], K[1] - Wr[1]);
+  const size = Math.min(Math.max(fore * 1.8, palm * 6, 72), Math.max(W, H));
+  // 中心放在手掌（手腕往指尖方向一點）
+  return { cx: Wr[0] + (K[0] - Wr[0]) * 0.9, cy: Wr[1] + (K[1] - Wr[1]) * 0.9, size, wr: Wr };
+}
+// 回傳 { w: worldLandmarks, img: 原畫面座標的 landmarks } 或 null
+function detectHandCrop(task, source, lm, s, W, H) {
+  const r = handCropRect(lm, s, W, H);
+  if (!r) return null;
+  const x0 = r.cx - r.size / 2, y0 = r.cy - r.size / 2;
+  cropCtx.fillStyle = '#000';
+  cropCtx.fillRect(0, 0, 256, 256);
+  cropCtx.drawImage(source, x0, y0, r.size, r.size, 0, 0, 256, 256);
+  let res;
+  try { res = task.detect(cropCanvas); } catch (e) { console.warn(e); return null; }
+  let best = null;
+  res.landmarks.forEach((l, i) => {
+    const img = l.map(p => ({ x: (x0 + p.x * r.size) / W, y: (y0 + p.y * r.size) / H, z: p.z }));
+    // 偵測到的手腕要靠近全身姿勢的手腕，左右標籤也要一致（信心夠高時）
+    const d = Math.hypot(img[0].x * W - r.wr[0], img[0].y * H - r.wr[1]) / r.size;
+    const h = res.handedness[i]?.[0];
+    if (d > 0.45) return;
+    if (h && h.score > 0.85 && h.categoryName !== HAND_IDX[s].label) return;
+    if (!best || d < best.d) best = { d, w: res.worldLandmarks[i], img };
+  });
+  return best;
+}
+const handOverlay = { l: null, r: null };
 
 function pushHands(now, useBasis = true) {
   const out = {};
   for (const s of ['l', 'r']) {
     const st = handState[s];
-    const live = useBasis && settings.hands && st.x && now - st.lastSeen <= HAND_LOST_MS;
+    const live = useBasis && settings.hands && st.x && now - st.lastSeen <= handLostMs();
     out[s] = {
       basis: live ? { x: st.x.toArray(), y: st.y.toArray(), z: [0, 0, 0] } : null,
       dirs: st.dirs.map(f => f.map(v => v.toArray())),
@@ -615,7 +666,7 @@ async function startCamera() {
   setFrozen(false);
   try {
     await getLandmarker('VIDEO');
-    if (settings.hands) await getTask('hand', 'VIDEO').catch(e => { console.warn(e); toast('手指模型載入失敗，只偵測全身'); });
+    if (settings.hands) await Promise.all([getTask('hand', 'IMAGE'), getTask('hand', 'VIDEO')]).catch(e => { console.warn(e); toast('手指模型載入失敗，只偵測全身'); });
     setStatus('偵測中… 退後讓全身入鏡效果最好');
   } catch (e) {
     console.error(e);
@@ -668,7 +719,7 @@ function drawOverlay(res, handRes, w, h) {
   }
 }
 
-let frameNo = 0;
+let frameNo = 0, handTick = 0;
 let lastHandRes = null;
 function detectFrame(now) {
   const lm = tasks['pose:VIDEO'];
@@ -678,20 +729,31 @@ function detectFrame(now) {
   let res;
   try { res = lm.detectForVideo(video, now); }
   catch (e) { console.warn(e); return; }
-  // 手指偵測每隔一格做一次，讓全身偵測維持流暢
-  const handTask = settings.hands ? tasks['hand:VIDEO'] : null;
-  let handRes = null;
-  if (handTask && (frameNo++ % 2 === 0)) {
-    try { handRes = handTask.detectForVideo(video, now); lastHandRes = handRes; }
+  // 手指偵測：有全身姿勢時，每格輪流裁切一隻手來偵測；沒有全身（手部特寫）時才偵測整個畫面
+  const poseLm = res?.landmarks?.[0];
+  let handRes = null, cropHand = null, cropSide = null;
+  // 裝置夠快時每格偵測一隻手（左右輪流）；變慢時改成隔一格才偵測，讓全身偵測維持流暢
+  const handTurn = fps > 18 || (handTick++ % 2 === 0);
+  if (settings.hands && poseLm && tasks['hand:IMAGE'] && handTurn) {
+    cropSide = frameNo++ % 2 === 0 ? 'l' : 'r';
+    cropHand = detectHandCrop(tasks['hand:IMAGE'], video, poseLm, cropSide, video.videoWidth, video.videoHeight);
+    handOverlay[cropSide] = cropHand ? { img: cropHand.img, t: now } : null;
+    lastHandRes = null;
+  } else if (settings.hands && !poseLm && tasks['hand:VIDEO'] && (frameNo++ % 2 === 0)) {
+    try { handRes = tasks['hand:VIDEO'].detectForVideo(video, now); lastHandRes = handRes; }
     catch (e) { console.warn(e); }
+    handOverlay.l = handOverlay.r = null;
   }
-  if (!settings.hands) lastHandRes = null;
-  drawOverlay(res, lastHandRes, video.videoWidth, video.videoHeight);
+  if (!settings.hands) { lastHandRes = null; handOverlay.l = handOverlay.r = null; }
+  const overlayHands = lastHandRes?.landmarks?.length ? lastHandRes
+    : { landmarks: ['l', 'r'].map(k => handOverlay[k]).filter(o => o && now - o.t < handLostMs()).map(o => o.img) };
+  drawOverlay(res, overlayHands, video.videoWidth, video.videoHeight);
   const dt = now - lastDetectAt; lastDetectAt = now;
   fps = fps * 0.9 + (1000 / Math.max(dt, 1)) * 0.1;
   collectCalib(res, now);
   if (!frozen) {
-    if (handRes) ingestHands(handRes, res, now); else pushHands(now);
+    if (cropHand) { ingestAssigned({ [cropSide]: cropHand }, now); pushHands(now); }
+    else if (handRes) ingestHands(handRes, res, now); else pushHands(now);
     let ok = ingestResult(res);
     const handSeen = settings.hands && lastHandRes?.landmarks?.length;
     if (!ok && handSeen) {
@@ -783,14 +845,22 @@ async function detectPhoto(file) {
     const lm = await getLandmarker('IMAGE');
     setStatus('分析照片中…');
     const res = lm.detect(photo);
-    let handRes = null;
+    let handRes = null, crops = {};
     if (settings.hands) {
-      try { handRes = (await getTask('hand', 'IMAGE')).detect(photo); }
-      catch (e) { console.warn(e); }
+      try {
+        const task = await getTask('hand', 'IMAGE');
+        const poseLm = res?.landmarks?.[0];
+        if (poseLm) {
+          // 有全身：每隻手各自裁切偵測
+          for (const k of ['l', 'r']) { const c = detectHandCrop(task, photo, poseLm, k, photo.naturalWidth, photo.naturalHeight); if (c) crops[k] = c; }
+          handRes = { landmarks: Object.values(crops).map(c => c.img) };
+        } else handRes = task.detect(photo); // 只有手：整張照片偵測
+      } catch (e) { console.warn(e); }
     }
     drawOverlay(res, handRes, photo.naturalWidth, photo.naturalHeight);
     applyPose(smoothPose); // 先把手指重設為預設，再套用照片
-    if (handRes) ingestHands(handRes, res, performance.now(), true);
+    if (Object.keys(crops).length) { ingestAssigned(crops, performance.now(), true); pushHands(performance.now()); }
+    else if (handRes?.worldLandmarks) ingestHands(handRes, res, performance.now(), true);
     if (ingestResult(res, true)) { setView('front'); setStatus('已從照片套用姿勢'); toast('已套用照片中的姿勢'); }
     else if (handRes?.landmarks?.length) {
       // 沒有手臂可參考：只套用手指彎曲，手掌方向沿用目前姿勢
@@ -1323,7 +1393,26 @@ bindSetting('optGridXZ', 'gridXZ', v => { grid.visible = v; }, { type: 'checked'
 bindSetting('optGridXY', 'gridXY', v => { gridXY.visible = v; }, { type: 'checked' });
 bindSetting('optGridYZ', 'gridYZ', v => { gridYZ.visible = v; }, { type: 'checked' });
 bindSetting('optHorizon', 'horizon', null, { type: 'checked' });
-bindSetting('optBg', 'bg', applyBg);
+// 背景：預設選單、亮度滑桿（黑→白的灰階）、自訂顏色，三者同步
+function syncBgUI() {
+  const sel = $('optBg');
+  sel.value = [...sel.options].some(o => o.value === settings.bg) ? settings.bg : 'custom';
+  $('optBgColor').value = settings.bg;
+  const l = Math.round(new THREE.Color(settings.bg).getHSL({}).l * 100);
+  $('optBgLevel').value = l;
+  $('valBgLevel').textContent = l + '%';
+}
+function setBg(hex) { settings.bg = hex; applyBg(); syncBgUI(); saveSettings(); }
+$('optBg').addEventListener('change', e => {
+  if (e.target.value === 'custom') { $('optBgColor').click(); syncBgUI(); return; }
+  setBg(e.target.value);
+});
+$('optBgLevel').addEventListener('input', e => {
+  const v = Math.round(+e.target.value / 100 * 255).toString(16).padStart(2, '0');
+  setBg('#' + v + v + v);
+});
+$('optBgColor').addEventListener('input', e => setBg(e.target.value));
+syncBgUI();
 bindSetting('optSkeleton', 'skeleton', null, { type: 'checked' });
 bindSetting('optVisible', 'onlyVisible', null, { type: 'checked' });
 bindSetting('optHands', 'hands', v => {

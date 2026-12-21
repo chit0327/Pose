@@ -144,7 +144,14 @@
           <option value="#ffffff">純白</option>
           <option value="#000000">黑色</option>
           <option value="#00b140">綠幕</option>
+          <option value="custom">自訂顏色</option>
         </select>
+      </label>
+      <label class="row">背景亮度（黑 → 白） <span id="valBgLevel"></span>
+        <input type="range" id="optBgLevel" min="0" max="100" step="1" value="16">
+      </label>
+      <label class="row">背景顏色
+        <input type="color" id="optBgColor" value="#2a2d33">
       </label>
       <hr>
       <label class="row check"><input type="checkbox" id="optSkeleton" checked> 在相機畫面上顯示骨架</label>
