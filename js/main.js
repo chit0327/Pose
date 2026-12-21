@@ -17,7 +17,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  tiltPitch: 0, tiltRoll: 0, autoLevel: true, figure: 'male', skeleton: true, onlyVisible: true, contacts: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, autoLevel: true, autoStand: true, figure: 'male', skeleton: true, onlyVisible: true, contacts: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -468,6 +468,68 @@ function collectCalib(res, now) {
   calib.n++;
   if (now - calib.start > 1200 && calib.n >= 5) finishCalib();
 }
+// ---- 自動站直校正：開相機後偵測到「站直」1 秒，就自動算出前後傾斜 ----
+// 偵測模型在仰拍時常把站直的人算成往後倒，角度又跟距離、仰角有關，只能用站直的樣子來量
+const autoStand = { done: false, sum: new THREE.Vector3(), n: 0, start: 0, prev: null, sensorPitch: null };
+function sensorPitch() {
+  if (!levelActive()) return null;
+  const u = upInPose().normalize();
+  return THREE.MathUtils.radToDeg(Math.atan2(-u.z, Math.hypot(u.x, u.y)));
+}
+function resetAutoStand() { autoStand.done = false; autoStand.n = 0; autoStand.prev = null; }
+// 在影像上看起來是不是站直（膝蓋、髖都打直，全身都看得到）
+function isStanding(img, aspect) {
+  const need = [11, 12, 23, 24, 25, 26, 27, 28];
+  if (need.some(i => (img[i].visibility ?? 1) < 0.6 || img[i].y > 1.02 || img[i].y < -0.02)) return false;
+  const p = i => new THREE.Vector2(img[i].x * aspect, img[i].y);
+  const ang = (a, b, c) => { const u = p(a).sub(p(b)), v = p(c).sub(p(b)); return THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(u.dot(v) / (u.length() * v.length() || 1), -1, 1))); };
+  if (ang(23, 25, 27) < 165 || ang(24, 26, 28) < 165) return false;   // 膝蓋打直
+  if (ang(11, 23, 25) < 160 || ang(12, 24, 26) < 160) return false;   // 髖打直
+  // 肩膀在腳踝上方（影像中接近垂直，容許鏡頭歪 30°）
+  const sh = p(11).add(p(12)).multiplyScalar(0.5), an = p(27).add(p(28)).multiplyScalar(0.5);
+  const d = sh.sub(an);
+  return d.y < 0 && Math.abs(Math.atan2(d.x, -d.y)) < THREE.MathUtils.degToRad(30);
+}
+function collectAutoStand(res, now) {
+  if (!settings.autoStand || calib || frozen || !stream) return;
+  const sp = sensorPitch();
+  if (autoStand.done) {
+    // iPad 被移動過（仰角變了 5° 以上）就重新校正
+    if (sp != null && autoStand.sensorPitch != null && Math.abs(sp - autoStand.sensorPitch) > 5) {
+      resetAutoStand();
+      toast('iPad 角度改變了，請站直 1 秒重新校正', 3000);
+    }
+  }
+  const w = res?.worldLandmarks?.[0], img = res?.landmarks?.[0];
+  if (!w || !isStanding(img, imgAspect())) { autoStand.n = 0; autoStand.prev = null; return; }
+  const v = i => { const q = new THREE.Vector3(w[i].x, -w[i].y, -w[i].z); return levelActive() ? q.applyQuaternion(autoQ) : q; };
+  const dir = v(11).add(v(12)).sub(v(27)).sub(v(28)).normalize();
+  // 要站著不動：方向變化太大就重來
+  if (autoStand.prev && autoStand.prev.angleTo(dir) > 0.08) autoStand.n = 0;
+  autoStand.prev = dir;
+  if (autoStand.n === 0) { autoStand.sum.set(0, 0, 0); autoStand.start = now; }
+  autoStand.sum.add(dir); autoStand.n++;
+  if (now - autoStand.start < 1000 || autoStand.n < 4) return;
+  const u = autoStand.sum.clone().normalize();
+  const pitch = THREE.MathUtils.radToDeg(Math.atan2(-u.z, Math.hypot(u.x, u.y)));
+  const roll = THREE.MathUtils.radToDeg(Math.atan2(u.x, u.y));
+  if (autoStand.done) {
+    // 已校正過：之後每次站直都慢慢微調（偵測結果會隨時間飄移）
+    const cur = dir.clone(), ip = THREE.MathUtils.radToDeg(Math.atan2(-cur.z, Math.hypot(cur.x, cur.y)));
+    settings.tiltPitch = +THREE.MathUtils.clamp(settings.tiltPitch + (ip - settings.tiltPitch) * 0.08, -60, 60).toFixed(2);
+    updateTilt();
+    if (now - (autoStand.savedAt || 0) > 2000) { autoStand.savedAt = now; saveSettings(); syncTiltUI(); }
+    return;
+  }
+  autoStand.done = true;
+  autoStand.sensorPitch = sp;
+  settings.tiltPitch = +THREE.MathUtils.clamp(pitch, -60, 60).toFixed(1);
+  // 有重力感應時左右已經扶正了，只補前後
+  if (sp == null) settings.tiltRoll = +THREE.MathUtils.clamp(roll, -45, 45).toFixed(1);
+  saveSettings(); syncTiltUI(); updateTilt();
+  beep(1320, 0.2);
+  toast(`偵測到你站直，已自動校正前後傾斜 ${settings.tiltPitch}°`, 3000);
+}
 function finishCalib() {
   const u = calib.sum.normalize();
   calib = null;
@@ -478,6 +540,7 @@ function finishCalib() {
   const pitch = Math.atan2(-u.z, y1);
   settings.tiltRoll = +THREE.MathUtils.radToDeg(roll).toFixed(1);
   settings.tiltPitch = +THREE.MathUtils.radToDeg(pitch).toFixed(1);
+  autoStand.done = true; autoStand.sensorPitch = sensorPitch();
   saveSettings();
   syncTiltUI();
   updateTilt();
@@ -762,6 +825,7 @@ async function startCamera() {
   }
   video.srcObject = stream;
   poseHistory = [];
+  resetAutoStand();
   await video.play().catch(() => {});
   photo.classList.add('hidden');
   video.classList.remove('hidden');
@@ -859,6 +923,7 @@ function detectFrame(now) {
   const dt = now - lastDetectAt; lastDetectAt = now;
   fps = fps * 0.9 + (1000 / Math.max(dt, 1)) * 0.1;
   collectCalib(res, now);
+  collectAutoStand(res, now);
   if (!frozen) {
     if (cropHand) { ingestAssigned({ [cropSide]: cropHand }, now); pushHands(now); }
     else if (handRes) ingestHands(handRes, res, now); else pushHands(now);
@@ -1489,6 +1554,7 @@ bindSetting('optMirror', 'mirror', v => mannequin.setMirror(v), { type: 'checked
 bindSetting('optSmooth', 'smooth', null, { label: 'valSmooth', fmt: v => Math.round(v * 100) + '%' });
 bindSetting('optTiltPitch', 'tiltPitch', updateTilt, { label: 'valTiltPitch', fmt: v => v + '°' });
 bindSetting('optTiltRoll', 'tiltRoll', updateTilt, { label: 'valTiltRoll', fmt: v => v + '°' });
+bindSetting('optAutoStand', 'autoStand', v => { resetAutoStand(); if (v) toast('開相機後站直 1 秒，會自動校正前後傾斜', 3000); }, { type: 'checked' });
 bindSetting('optAutoLevel', 'autoLevel', v => { if (v) requestLevel(); updateTilt(); showLevel(true); }, { type: 'checked' });
 showLevel(true);
 $('btnCalib').onclick = startCalib;
@@ -1604,4 +1670,4 @@ $('glbInput').onchange = async e => {
 if (settings.figure !== 'builtin') switchModel(settings.figure);
 
 // 給測試/除錯用
-window.__pose = { get mannequin() { return mannequin; }, contacts, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings, grav, tiltQ, onOrient };
+window.__pose = { get mannequin() { return mannequin; }, contacts, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings, grav, tiltQ, onOrient, autoStand };
