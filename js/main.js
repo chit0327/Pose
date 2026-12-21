@@ -335,10 +335,27 @@ function renderCams() {
   }
 }
 
+// viewInset：畫面下方被面板（例如調整姿勢的面板）蓋住的高度。
+// 用 setViewOffset 把 3D 畫面的中心往上移到沒被蓋住的區域，並稍微拉遠讓整個人偶放得下。
+let viewInset = 0;
+function measureInset() {
+  const bar = document.getElementById('editBar');
+  if (!editor?.active || !bar || bar.classList.contains('hidden')) return 0;
+  return Math.max(0, window.innerHeight - bar.getBoundingClientRect().top + 8);
+}
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  viewInset = measureInset();
   camera.aspect = w / h;
+  if (viewInset > 0) {
+    // 畫面內容往上移半個面板高，並縮小到剩下的可視高度
+    camera.setViewOffset(w, h, 0, viewInset / 2, w, h);
+    camera.zoom = (h - viewInset) / h;
+  } else {
+    camera.clearViewOffset();
+    camera.zoom = 1;
+  }
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
@@ -1445,11 +1462,12 @@ var editor = createEditor({
   getMannequin: () => mannequin,
   getPose: () => smoothPose,
   setPose: arr => { smoothPose = arr; mannequin.update(smoothPose); },
+  onToggle: () => resize(),
   beforeEnter: () => {
     if (stream && !frozen) setFrozen(true);
     closeSheets();
     showRewind(false);
-    toast('點圓圈後拖曳來調整；拖曳空白處旋轉視角', 3000);
+    toast('點圓圈後拖曳來調整：拖手腕／腳踝整條手腳會跟著動，拖到腳或另一隻手附近會自動對齊', 3000);
   },
 });
 

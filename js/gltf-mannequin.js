@@ -51,6 +51,17 @@ const norm = (v, fb) => { const l = v.length(); return l < 1e-6 ? (fb ? fb.clone
 const ortho = (v, n, fb) => norm(v.clone().addScaledVector(n, -v.dot(n)), fb);
 const dirOf = (a, b, fb) => norm(V().subVectors(b, a), fb);
 const mid = (a, b) => V().addVectors(a, b).multiplyScalar(0.5);
+
+// 骨盆方向：大腿在身體下方時（站、彎腰），骨盆只跟著軀幹轉一半，其餘由腰部（脊椎）承擔；
+// 坐下或躺下時（大腿不在下方）骨盆完全跟著軀幹。
+function pelvisUpDir(lm, L, up) {
+  const t = V().subVectors(lm[L.lKnee], lm[L.lHip]).normalize().add(V().subVectors(lm[L.rKnee], lm[L.rHip]).normalize());
+  if (t.lengthSq() < 1e-6) return up.clone();
+  const legUp = t.normalize().negate();
+  const c = up.dot(legUp), k = Math.min(Math.max((c + 0.2) / 0.6, 0), 1);
+  const w = 0.5 * k * k * (3 - 2 * k);
+  return up.clone().lerp(legUp, w).normalize();
+}
 const basisQuat = (x, y, z) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
 
 export class GltfMannequin {
@@ -303,14 +314,17 @@ export class GltfMannequin {
     const hipMid = mid(lm[L.lHip], lm[L.rHip]);
     const shMid = mid(lm[L.lSh], lm[L.rSh]);
     const up = dirOf(hipMid, shMid, V(0, 1, 0));
-    const hipSide = ortho(V().subVectors(lm[L.lHip], lm[L.rHip]), up, V(1, 0, 0));
+    const pUp = pelvisUpDir(lm, L, up);
+    const hipSide = ortho(V().subVectors(lm[L.lHip], lm[L.rHip]), pUp, V(1, 0, 0));
     const shSide = ortho(V().subVectors(lm[L.lSh], lm[L.rSh]), up, hipSide);
-    const lerpSide = t => norm(hipSide.clone().lerp(shSide, t), hipSide);
+    const lerpSide = (t, u) => ortho(norm(hipSide.clone().lerp(shSide, t), hipSide), u, hipSide);
+    // 脊椎各節從骨盆方向漸變到軀幹方向（彎腰時腰部彎曲）；下段多彎一點，讓胸口整體仍朝軀幹方向
+    const spineUp = t => norm(pUp.clone().lerp(up, t), up);
 
     // 軀幹
-    this.aimBasis('Hips', M(up), M(hipSide));
-    this.aimBasis('Spine', M(up), M(lerpSide(1 / 3)));
-    this.aimBasis('Spine1', M(up), M(lerpSide(2 / 3)));
+    this.aimBasis('Hips', M(pUp), M(hipSide));
+    this.aimBasis('Spine', M(spineUp(1.1)), M(lerpSide(1 / 3, spineUp(1.1))));
+    this.aimBasis('Spine1', M(spineUp(1.05)), M(lerpSide(2 / 3, spineUp(1.05))));
     this.aimBasis('Spine2', M(up), M(shSide));
 
     // 頸、頭

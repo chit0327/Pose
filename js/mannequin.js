@@ -273,6 +273,18 @@ function placeBasis(mesh, pos, x, y, z) {
 }
 
 // ---------- 人偶 ----------
+
+// 骨盆方向：大腿在身體下方時（站、彎腰），骨盆只跟著軀幹轉一半，其餘由腰部（脊椎）承擔；
+// 坐下或躺下時（大腿不在下方）骨盆完全跟著軀幹。
+function pelvisUpDir(lm, L, up) {
+  const t = _v().subVectors(lm[L.lKnee], lm[L.lHip]).normalize().add(_v().subVectors(lm[L.rKnee], lm[L.rHip]).normalize());
+  if (t.lengthSq() < 1e-6) return up.clone();
+  const legUp = t.normalize().negate();
+  const c = up.dot(legUp), k = Math.min(Math.max((c + 0.2) / 0.6, 0), 1);
+  const w = 0.5 * k * k * (3 - 2 * k);
+  return up.clone().lerp(legUp, w).normalize();
+}
+
 export class Mannequin {
   constructor(scene) {
     this.root = new THREE.Group();
@@ -460,8 +472,9 @@ export class Mannequin {
     const shMid = mid(lm[L.lSh], lm[L.rSh]);
     const up = dirOf(hipMid, shMid, Y);
 
-    const hipSide = ortho(_v().subVectors(lm[L.lHip], lm[L.rHip]), up, new THREE.Vector3(1, 0, 0));
-    const hipFwd = _v().crossVectors(hipSide, up).normalize();
+    const pUp = pelvisUpDir(lm, L, up);
+    const hipSide = ortho(_v().subVectors(lm[L.lHip], lm[L.rHip]), pUp, new THREE.Vector3(1, 0, 0));
+    const hipFwd = _v().crossVectors(hipSide, pUp).normalize();
     const shSide = ortho(_v().subVectors(lm[L.lSh], lm[L.rSh]), up, hipSide);
     const shFwd = _v().crossVectors(shSide, up).normalize();
 
@@ -475,7 +488,7 @@ export class Mannequin {
 
     // 軀幹
     placeBasis(P.chest, pos.sh.clone().addScaledVector(up, -p.chest[1] * 0.42).addScaledVector(shFwd, 0.02), shSide, up, shFwd);
-    placeBasis(P.pelvis, _v().addScaledVector(up, p.pelvis[1] * 0.12), hipSide, up, hipFwd);
+    placeBasis(P.pelvis, _v().addScaledVector(pUp, p.pelvis[1] * 0.12), hipSide, pUp, hipFwd);
     const midSide = norm(hipSide.clone().add(shSide), hipSide);
     const midSideO = ortho(midSide, up, hipSide);
     const midFwd = _v().crossVectors(midSideO, up).normalize();
