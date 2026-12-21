@@ -1,0 +1,11 @@
+{
+  "name": "pose-mannequin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:glb": "node tools/build-mannequin-glb.mjs"
+  },
+  "devDependencies": {
+    "three": "0.187.0"
+  }
+}

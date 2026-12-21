@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { createEditor } from './editor.js';
+import { GltfMannequin } from './gltf-mannequin.js';
 import { Mannequin, PRESETS, MATERIALS, HEAD, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -15,7 +16,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  tiltPitch: 0, tiltRoll: 0, skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, modelKind: 'builtin', skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -74,7 +75,46 @@ gridYZ.rotation.z = Math.PI / 2;
 gridYZ.position.y = 8 * HEAD;
 scene.add(grid, gridXY, gridYZ);
 
-const mannequin = new Mannequin(scene);
+let mannequin = new Mannequin(scene);
+const GLB_URL = 'models/mannequin.glb';
+
+// 切換人偶模型：內建（程式產生的木偶）或 GLB 骨架模型（Mixamo 命名）
+async function switchModel(kind, source) {
+  const old = mannequin;
+  let next;
+  if (kind === 'builtin') next = new Mannequin(scene);
+  else {
+    next = new GltfMannequin(scene);
+    setModelInfo('載入模型中…');
+    try {
+      const report = await next.load(source || GLB_URL);
+      setModelInfo(`已對應 ${report.found}/${report.total} 根骨骼` + (report.missing.length ? `（缺少：${report.missing.slice(0, 6).join('、')}${report.missing.length > 6 ? '…' : ''}）` : ''));
+      console.table?.(report);
+    } catch (e) {
+      console.error(e);
+      next.dispose();
+      setModelInfo('載入失敗：' + e.message);
+      toast('模型載入失敗：' + e.message, 4000);
+      $('optModel3d').value = old.kind === 'gltf' ? 'glb' : 'builtin';
+      return false;
+    }
+  }
+  // 沿用目前的姿勢、手勢、鏡像、材質
+  next.setHands(old.serializeHands());
+  next.setMaterial(settings.material);
+  if (next.kind !== 'gltf') { next.setPreset(settings.preset); next.setGuides(settings.guides); setModelInfo(''); }
+  next.setMirror(old.mirror);
+  scene.remove(old.root);
+  old.dispose?.();
+  mannequin = next;
+  mannequin.update(smoothPose);
+  $('optPreset').disabled = mannequin.kind === 'gltf';
+  $('optGuides').disabled = mannequin.kind === 'gltf';
+  updateLight();
+  setView('front');
+  return true;
+}
+function setModelInfo(t) { const el = document.getElementById('modelInfo'); if (el) el.textContent = t; }
 
 function updateLight() {
   const az = THREE.MathUtils.degToRad(settings.lightAz);
@@ -127,7 +167,7 @@ function frameSphere(sphere, dir, { fill = 0.92, animate = true } = {}) {
 }
 
 function bodySphere() {
-  const box = new THREE.Box3().setFromObject(mannequin.root);
+  const box = new THREE.Box3().setFromObject(mannequin.root, !!mannequin.preciseBounds);
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   // 底部工具列會遮住畫面下方，目標點稍微往下移讓人偶置中於可視區
   sphere.center.y -= sphere.radius * 0.06;
@@ -158,14 +198,16 @@ function focusPart(key) {
   if (key === 'all') { frameSphere(bodySphere(), dir); return; }
   const box = new THREE.Box3();
   for (const [name, mesh] of Object.entries(mannequin.parts)) {
-    if (FOCUS_PARTS[key].some(m => (m instanceof RegExp ? m.test(name) : m === name))) box.expandByObject(mesh);
+    if (!FOCUS_PARTS[key].some(m => (m instanceof RegExp ? m.test(name) : m === name))) continue;
+    // 骨架模型的部位是骨頭（沒有網格），改用關節位置
+    if (mesh.geometry) box.expandByObject(mesh); else box.expandByPoint(mesh.getWorldPosition(new THREE.Vector3()));
   }
   if (box.isEmpty()) return;
   const sphere = box.getBoundingSphere(new THREE.Sphere());
-  sphere.radius = Math.max(sphere.radius, 0.06);
+  sphere.radius = Math.max(sphere.radius, mannequin.kind === 'gltf' ? 0.2 : 0.06);
   // 手腳等部位：從部位所在的外側看過去，避免被身體擋住
   if (key !== 'head' && key !== 'upper' && key !== 'lower') {
-    const torso = new THREE.Box3().setFromObject(mannequin.parts.chest).getCenter(new THREE.Vector3());
+    const torso = mannequin.parts.chest.getWorldPosition(new THREE.Vector3());
     const out = sphere.center.clone().sub(torso).setY(0);
     if (out.lengthSq() > 1e-6) {
       const cur = dir.clone().normalize();
@@ -1238,6 +1280,7 @@ const optPreset = $('optPreset');
 for (const [k, v] of Object.entries(PRESETS)) optPreset.add(new Option(v.name, k));
 const optMaterial = $('optMaterial');
 for (const [k, v] of Object.entries(MATERIALS)) optMaterial.add(new Option(v.name, k));
+optMaterial.add(new Option('模型原本材質（GLB）', 'original'));
 
 function bindSetting(id, key, onChange, { type = 'value', label, fmt } = {}) {
   const el = $(id);
@@ -1301,7 +1344,8 @@ setView('front', false);
 
 // ---------- 手動調整姿勢 ----------
 var editor = createEditor({
-  camera, renderer, controls, mannequin, toast,
+  camera, renderer, controls, toast,
+  getMannequin: () => mannequin,
   getPose: () => smoothPose,
   setPose: arr => { smoothPose = arr; mannequin.update(smoothPose); },
   beforeEnter: () => {
@@ -1326,6 +1370,19 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 syncTiltUI();
+$('optModel3d').value = settings.modelKind === 'glb' ? 'glb' : 'builtin';
+$('optModel3d').addEventListener('change', async e => {
+  const v = e.target.value;
+  if (v === 'custom') { $('glbInput').click(); e.target.value = mannequin.kind === 'gltf' ? 'glb' : 'builtin'; return; }
+  if (await switchModel(v === 'glb' ? 'glb' : 'builtin')) { settings.modelKind = v; saveSettings(); }
+});
+$('glbInput').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (await switchModel('glb', await f.arrayBuffer())) toast('已載入自己的模型：' + f.name);
+};
+if (settings.modelKind === 'glb') switchModel('glb');
 
 // 給測試/除錯用
-window.__pose = { mannequin, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
+window.__pose = { get mannequin() { return mannequin; }, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };

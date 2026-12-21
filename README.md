@@ -12,6 +12,7 @@
 - **鏡頭傾斜校正**：鏡頭仰拍或斜放時，站直一下就能自動校正，也可以手動調整前後／左右角度。
 - **回放**：凍結後可以拖曳下方的回放條，選回最近 20 秒內任何一刻的姿勢。
 - **從照片取姿勢**：上傳一張人物照片，人偶會套用照片裡的動作。
+- **骨架人偶（GLB）**：設定裡的「3D 模型」可改用有骨架的 `models/mannequin.glb`（Mixamo 骨骼命名），或載入你自己的 `.glb`（例如從 Mixamo 下載的角色）。MediaPipe 的關節會換算成骨骼旋轉來驅動模型，見下方〈骨骼對應表〉。
 - **比例預設**：寫實男性、寫實女性（7.5 頭身）、英雄（8 頭身）、Q 版（3 頭身）。骨長固定，不會因偵測誤差變形。
 - **手指偵測**：每隻手 5 根手指、每指 3 節，跟著你的手勢彎曲。手靠近鏡頭特寫時只更新手指。
 - **視野面板**：透視強度 0–100（0 接近正交、100 超廣角，附等效焦距）、俯瞰／仰視／正面／背面／左側／右側、儲存鏡頭視角、對焦到頭／手／腳等部位。
@@ -46,6 +47,47 @@ python3 -m http.server 8000
 - 只拍半身時，開著「只更新看得見的身體部位」，下半身會保持原本的姿勢。
 - 動作抖動的話，把「動作平滑」調高；想要反應快一點就調低。
 
+## 骨骼對應表（MediaPipe → Mixamo）
+
+MediaPipe 編號：0 鼻、7/8 左右耳、11/12 左右肩、13/14 肘、15/16 腕、17/18 小指根、19/20 食指根、23/24 髖、25/26 膝、27/28 踝、31/32 腳尖。
+
+| 骨骼 | 方式 | 骨頭方向（父關節 → 子關節） | 決定扭轉的第二個方向 |
+|---|---|---|---|
+| Hips | basis | 髖中點(23,24) → 肩中點(11,12) | 右髖 24 → 左髖 23 |
+| Spine | basis | 髖中點 → 肩中點 | 髖連線與肩連線 1/3 混合 |
+| Spine1 | basis | 髖中點 → 肩中點 | 髖連線與肩連線 2/3 混合 |
+| Spine2 | basis | 髖中點 → 肩中點 | 右肩 12 → 左肩 11 |
+| Neck | basis | 肩中點 → 耳中點(7,8) | 右肩 → 左肩 |
+| Head | basis | 臉前方(鼻 − 耳中點) × 耳連線 | 右耳 8 → 左耳 7 |
+| LeftShoulder | rest | 維持休息姿勢 | — |
+| LeftArm | basis | 肩 11 → 肘 13 | 手肘轉軸＝上臂 × 前臂 |
+| LeftForeArm | swing | 肘 13 → 腕 15 | — |
+| LeftHand | basis | 腕 15 → 食指根 19／小指根 17 中點 | 小指根 → 食指根 |
+| LeftHand{Thumb,Index,Middle,Ring,Pinky}1–3 | swing | 手部偵測 21 點的每一節 | — |
+| LeftUpLeg | basis | 髖 23 → 膝 25 | 膝蓋轉軸＝大腿 × 小腿 |
+| LeftLeg | swing | 膝 25 → 踝 27 | — |
+| LeftFoot | basis | 踝 27 → 腳尖 31 | 小腿上方向 × 腳掌 |
+| LeftToeBase | rest | 維持休息姿勢 | — |
+| Right… | 同左 | 用 12/14/16/18/20/22/24/26/28/30/32 | |
+
+- **basis**：用「骨頭方向」和「第二方向」兩個向量決定完整旋轉（包含扭轉）。
+- **swing**：只用骨頭方向，從父骨骼目前的姿勢做最小旋轉（前臂、小腿、手指不需另外決定扭轉）。
+- **rest**：保持模型原本的休息姿勢。
+- 骨骼名稱會正規化：`mixamorig:Hips`、`mixamorigHips`、`mixamorig1:Hips` 都當作 `Hips`。
+
+### 骨骼初始方向和座標系不同的處理
+
+1. **座標系**：MediaPipe world landmarks 是 x 右、y 下、z 遠離鏡頭，先轉成 (x, −y, −z)，變成「y 上、z 朝鏡頭」的姿勢空間。
+2. **模型朝向**：載入後從骨架本身量出模型的「左」（RightUpLeg → LeftUpLeg）、「上」（Hips → Head）和「前」，算出對齊用的旋轉。Z 朝上（Blender 匯出）或面向 −Z 的模型都會自動轉正，所以不用管模型原本用什麼軸。
+3. **骨骼初始方向**：每根骨頭的本地軸都不一樣（Mixamo 常是 Y 軸沿骨頭，但其他工具不一定）。所以不假設任何骨頭軸，而是在綁定姿勢（bind pose）時量出每根骨頭在模型空間中實際指向哪裡（到子骨骼的方向 dir₀，加上第二方向 hint₀）。驅動時求出把 (dir₀, hint₀) 轉到偵測方向 (dir₁, hint₁) 的旋轉 R，模型空間旋轉＝R × 休息旋轉，再換成本地旋轉：local＝父骨骼模型旋轉⁻¹ × 模型空間旋轉。這樣 T-pose、A-pose，或骨頭軸被任意轉過的模型，都會得到同一個姿勢（測試時把骨骼休息旋轉亂轉過，結果完全一樣）。
+4. **尺寸與著地**：模型縮放到 1.75 m，每一幀都把最低的腳部骨頭貼回地面。
+
+### 使用自己的模型
+
+- 從 Mixamo 下載角色時選 **FBX Binary、T-pose**，再用 Blender 匯出成 glTF Binary（.glb）。勾選 Skinning，Transform 用 +Y Up。
+- 至少需要 Hips、Spine、Neck、Head、Left/RightArm、ForeArm、Hand、UpLeg、Leg、Foot。沒有手指骨骼時手指不會動。
+- 內建的 `models/mannequin.glb` 是用 `npm install && npm run build:glb` 產生的（`tools/build-mannequin-glb.mjs`）。
+
 ## 技術
 - 純前端靜態網頁，不需要建置步驟。
 - [Three.js](https://threejs.org/) 0.187：3D 繪圖與視角控制。
@@ -58,4 +100,7 @@ css/style.css       樣式
 js/main.js          相機、偵測、介面、姿勢庫
 js/mannequin.js     人偶模型、比例預設、姿勢計算、手勢預設
 js/editor.js        手動調整姿勢（關節圓圈、扭轉、復原）
+js/gltf-mannequin.js 骨架人偶（GLTFLoader 載入、MediaPipe → Mixamo 骨骼對應）
+models/mannequin.glb 內建骨架人偶
+tools/build-mannequin-glb.mjs 產生 mannequin.glb 的腳本
 ```

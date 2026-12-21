@@ -27,7 +27,8 @@ const JOINTS = [
   ...sideJoints('r', 1, '右'),
 ];
 
-export function createEditor({ camera, renderer, controls, mannequin, getPose, setPose, beforeEnter, toast }) {
+export function createEditor({ camera, renderer, controls, getMannequin, getPose, setPose, beforeEnter, toast }) {
+  const MQ = () => getMannequin(); // 可切換模型，所以每次都取目前的人偶
   const $ = id => document.getElementById(id);
   const layer = $('handles');
   const bar = $('editBar');
@@ -59,9 +60,9 @@ export function createEditor({ camera, renderer, controls, mannequin, getPose, s
   }
 
   // ---------- 狀態 ----------
-  const snapshot = () => ({ pose: getPose().map(v => v.clone()), hands: mannequin.serializeHands() });
+  const snapshot = () => ({ pose: getPose().map(v => v.clone()), hands: MQ().serializeHands() });
   function restore(st) {
-    mannequin.setHands(st.hands);
+    MQ().setHands(st.hands);
     setPose(st.pose.map(v => v.clone()));
   }
   function pushUndo() {
@@ -79,7 +80,7 @@ export function createEditor({ camera, renderer, controls, mannequin, getPose, s
 
   // 世界座標的旋轉 → 姿勢座標（人偶鏡像時 X 軸相反）
   function toPoseQuat(q) {
-    return mannequin.mirror ? new THREE.Quaternion(q.x, -q.y, -q.z, q.w) : q.clone();
+    return MQ().mirror ? new THREE.Quaternion(q.x, -q.y, -q.z, q.w) : q.clone();
   }
 
   // 把 snap 中 set 的關節繞 pivot 旋轉 q（姿勢座標），手掌方向一起轉
@@ -94,15 +95,16 @@ export function createEditor({ camera, renderer, controls, mannequin, getPose, s
       b.x = new THREE.Vector3(...b.x).applyQuaternion(q).toArray();
       b.y = new THREE.Vector3(...b.y).applyQuaternion(q).toArray();
     }
-    mannequin.setHands(hands);
+    MQ().setHands(hands);
     setPose(pose);
   }
 
-  const worldPos = name => mannequin.parts[name].getWorldPosition(new THREE.Vector3());
+  const worldPos = name => (MQ().parts[name] || MQ().root).getWorldPosition(new THREE.Vector3());
   // 圓圈的位置：腳掌圓圈放在腳尖附近，避免和腳踝重疊
   function handlePos(j, out = new THREE.Vector3()) {
-    const m = mannequin.parts[j.mesh];
-    if (j.tipOffset) {
+    const m = MQ().parts[j.mesh];
+    if (!m) return out.set(0, -1e4, 0);
+    if (j.tipOffset && m.geometry) {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       return m.localToWorld(out.set(0, 0, m.geometry.boundingBox.max.z * j.tipOffset));
     }
@@ -202,9 +204,9 @@ export function createEditor({ camera, renderer, controls, mannequin, getPose, s
   function applyGesture(name) {
     const sides = selected?.gesture ? [selected.gesture] : ['l', 'r'];
     pushUndo();
-    const hands = mannequin.serializeHands();
+    const hands = MQ().serializeHands();
     for (const s of sides) hands[s] = { basis: hands[s].basis, dirs: handGesture(s, name).dirs };
-    mannequin.setHands(hands);
+    MQ().setHands(hands);
     setPose(getPose().map(v => v.clone()));
     toast(`${sides.length === 2 ? '雙手' : sides[0] === 'l' ? '左手' : '右手'}：${GESTURES[name]}`);
   }

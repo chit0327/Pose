@@ -96,6 +96,15 @@
   <section id="settings" class="sheet hidden">
     <div class="sheet-head"><h2>設定</h2><button class="close" data-close="settings">✕</button></div>
     <div class="sheet-body">
+      <label class="row">人偶模型
+        <select id="optModel3d">
+          <option value="builtin">內建木製人偶（可選比例、結構線）</option>
+          <option value="glb">骨架模型 GLB（models/mannequin.glb，Mixamo 命名）</option>
+          <option value="custom">匯入自己的 GLB（Mixamo 骨架）…</option>
+        </select>
+      </label>
+      <input id="glbInput" type="file" accept=".glb,.gltf,model/gltf-binary" hidden>
+      <p class="hint" id="modelInfo"></p>
       <label class="row">人偶比例
         <select id="optPreset"></select>
       </label>
