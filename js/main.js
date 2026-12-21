@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from '@mediapipe/tasks-vision';
 import { createEditor } from './editor.js';
 import { GltfMannequin } from './gltf-mannequin.js';
+import { createContacts } from './contacts.js';
 import { Mannequin, PRESETS, MATERIALS, HEAD, defaultPose, defaultHand, FINGER_CHAINS } from './mannequin.js';
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -16,7 +17,7 @@ const SETTINGS_KEY = 'pose-mannequin-settings';
 const settings = Object.assign({
   preset: 'male', material: 'wood', guides: true, mirror: false, smooth: 0.55, timer: 5, autoStill: false, stillSec: 2,
   lightAz: 35, lightEl: 50, persp: 50, shadow: true, gridXZ: true, gridXY: false, gridYZ: false, horizon: false, bg: '#2a2d33',
-  tiltPitch: 0, tiltRoll: 0, figure: 'male', skeleton: true, onlyVisible: true, model: 'full', hands: true, refMode: 'world',
+  tiltPitch: 0, tiltRoll: 0, figure: 'male', skeleton: true, onlyVisible: true, contacts: true, model: 'full', hands: true, refMode: 'world',
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
 // 參考照片狀態（照片本身不存檔，只在這次使用期間有效）
 const ref = {
@@ -79,6 +80,7 @@ gridYZ.position.y = 8 * HEAD;
 scene.add(grid, gridXY, gridYZ);
 
 let mannequin = new Mannequin(scene);
+const contacts = createContacts();
 // 骨架人偶（MakeHuman CC0 基礎網格，Mixamo 骨骼命名）
 const FIGURES = { male: 'models/mannequin.glb', female: 'models/mannequin-female.glb', 'male-heavy': 'models/mannequin-male-heavy.glb', 'female-heavy': 'models/mannequin-female-heavy.glb' };
 let figure = 'builtin', customBuf = null;
@@ -576,6 +578,9 @@ function pushHands(now, useBasis = true) {
   mannequin.setHands(out);
 }
 
+const smoothImg = [];
+// 目前偵測來源的寬高比（相機或照片）
+const imgAspect = () => (stream && video.videoWidth ? video.videoWidth / video.videoHeight : photo.naturalWidth ? photo.naturalWidth / photo.naturalHeight : 1);
 function ingestResult(res, instant = false) {
   if (!res || !res.worldLandmarks || !res.worldLandmarks.length) return false;
   const world = res.worldLandmarks[0];
@@ -583,12 +588,18 @@ function ingestResult(res, instant = false) {
   const a = instant ? 1 : 1 - settings.smooth;
   for (let i = 0; i < 33; i++) {
     const vis = img[i].visibility ?? 1;
+    // 2D 影像座標也平滑一份（接觸判斷用）
+    if (!smoothImg[i] || instant) smoothImg[i] = { x: img[i].x, y: img[i].y };
+    else { smoothImg[i].x += (img[i].x - smoothImg[i].x) * a; smoothImg[i].y += (img[i].y - smoothImg[i].y) * a; }
     const inFrame = img[i].x > -0.05 && img[i].x < 1.05 && img[i].y > -0.05 && img[i].y < 1.05;
-    if (settings.onlyVisible && !instant && (vis < 0.5 || !inFrame)) continue;
+    // 只跳過畫面外（或幾乎確定不存在）的點；被身體擋住的點（例如抓在身後的腳）仍然更新
+    if (settings.onlyVisible && !instant && (vis < 0.2 || !inFrame)) continue;
     const w = world[i];
     smoothPose[i].lerp(instant ? rawVec(w) : camVec(w), a);
   }
   mannequin.update(smoothPose);
+  // 手碰到腳／膝蓋／頭／另一隻手時，讓人偶也真的碰到（人偶骨長和真人不同）
+  contacts.apply(mannequin, smoothPose, settings.contacts, smoothImg, imgAspect());
   return true;
 }
 
@@ -1432,6 +1443,7 @@ $('optBgColor').addEventListener('input', e => setBg(e.target.value));
 syncBgUI();
 bindSetting('optSkeleton', 'skeleton', null, { type: 'checked' });
 bindSetting('optVisible', 'onlyVisible', null, { type: 'checked' });
+bindSetting('optContacts', 'contacts', () => { contacts.reset(); mannequin.update(smoothPose); contacts.apply(mannequin, smoothPose, settings.contacts, smoothImg.length ? smoothImg : null, imgAspect()); }, { type: 'checked' });
 bindSetting('optHands', 'hands', v => {
   if (stream) startCamera(); // 重新開相機以切換解析度與載入模型
   else if (!v) pushHands(performance.now());
@@ -1460,7 +1472,7 @@ setView('front', false);
 var editor = createEditor({
   camera, renderer, controls, toast,
   getMannequin: () => mannequin,
-  getPose: () => smoothPose,
+  getPose: () => mannequin.pose || smoothPose, // 人偶目前顯示的姿勢（含接觸修正）
   setPose: arr => { smoothPose = arr; mannequin.update(smoothPose); },
   onToggle: () => resize(),
   beforeEnter: () => {
@@ -1510,4 +1522,4 @@ $('glbInput').onchange = async e => {
 if (settings.figure !== 'builtin') switchModel(settings.figure);
 
 // 給測試/除錯用
-window.__pose = { get mannequin() { return mannequin; }, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
+window.__pose = { get mannequin() { return mannequin; }, contacts, switchModel, applyPose, compositeCanvas, setView, focusPart, setPersp, ingestResult, ingestHands, getTask, getLandmarker, camera, controls, settings };
