@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "fetch:makehuman": "bash tools/fetch-makehuman.sh",
-    "build:glb": "node tools/build-mannequin-glb.mjs --preset male models/mannequin.glb && node tools/build-mannequin-glb.mjs --preset female models/mannequin-female.glb"
+    "build:glb": "node tools/build-mannequin-glb.mjs --preset male models/mannequin.glb && node tools/build-mannequin-glb.mjs --preset female models/mannequin-female.glb && node tools/build-mannequin-glb.mjs --preset male-heavy models/mannequin-male-heavy.glb && node tools/build-mannequin-glb.mjs --preset female-heavy models/mannequin-female-heavy.glb"
   },
   "devDependencies": {
     "three": "0.187.0"

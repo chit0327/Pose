@@ -11,7 +11,7 @@
 //   npm install && npm run fetch:makehuman
 //   node tools/build-mannequin-glb.mjs                 → models/mannequin.glb
 //   node tools/build-mannequin-glb.mjs --twist out.glb → 每根骨頭隨機初始方向（測試用：驗證驅動不依賴骨骼局部軸）
-//   選項：--preset male|female|neutral（體型，預設 male）  --subdiv 0（Loop 細分次數）
+//   選項：--preset male|female|male-heavy|female-heavy|neutral（體型，預設 male）  --subdiv 0（Loop 細分次數）
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -35,6 +35,13 @@ const PRESETS = {
   male: {
     'caucasian-male-young': 1, 'universal-male-young-maxmuscle-averageweight': 0.45,
     'male-young-averagemuscle-averageweight-idealproportions': 0.7, 'male-young-averagemuscle-averageweight-maxheight': 0.25,
+  },
+  'male-heavy': { // 肥胖（男）
+    'caucasian-male-young': 1, 'universal-male-young-averagemuscle-maxweight': 1.0, 'universal-male-young-minmuscle-maxweight': 0.7,
+    'male-young-averagemuscle-averageweight-maxheight': 0.1,
+  },
+  'female-heavy': { // 肥胖（女）
+    'caucasian-female-young': 1, 'universal-female-young-averagemuscle-maxweight': 1.0, 'universal-female-young-minmuscle-maxweight': 0.6,
   },
   female: {
     'caucasian-female-young': 1, 'universal-female-young-maxmuscle-averageweight': 0.2,

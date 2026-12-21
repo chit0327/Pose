@@ -77,7 +77,7 @@ scene.add(grid, gridXY, gridYZ);
 
 let mannequin = new Mannequin(scene);
 // 骨架人偶（MakeHuman CC0 基礎網格，Mixamo 骨骼命名）
-const FIGURES = { male: 'models/mannequin.glb', female: 'models/mannequin-female.glb' };
+const FIGURES = { male: 'models/mannequin.glb', female: 'models/mannequin-female.glb', 'male-heavy': 'models/mannequin-male-heavy.glb', 'female-heavy': 'models/mannequin-female-heavy.glb' };
 let figure = 'builtin', customBuf = null;
 if (settings.figure !== 'builtin') mannequin.root.visible = false; // 載入骨架人偶前先不顯示內建人偶
 
@@ -1378,7 +1378,7 @@ function loop(now) {
 requestAnimationFrame(loop);
 
 syncTiltUI();
-if (!['male', 'female', 'builtin'].includes(settings.figure)) settings.figure = 'male';
+if (![...Object.keys(FIGURES), 'builtin'].includes(settings.figure)) settings.figure = 'male';
 $('optModel3d').value = settings.figure;
 $('optModel3d').addEventListener('change', async e => {
   const v = e.target.value;

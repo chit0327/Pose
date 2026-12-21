@@ -12,7 +12,7 @@
 - **鏡頭傾斜校正**：鏡頭仰拍或斜放時，站直一下就能自動校正，也可以手動調整前後／左右角度。
 - **回放**：凍結後可以拖曳下方的回放條，選回最近 20 秒內任何一刻的姿勢。
 - **從照片取姿勢**：上傳一張人物照片，人偶會套用照片裡的動作。
-- **解剖人偶（預設）**：專業的人體基礎網格（MakeHuman，CC0），有男、女兩種體型，肌肉、手、腳、臉部結構都正確，關節使用平滑蒙皮權重，彎曲時自然不破面。可在設定的「人偶模型」切換，也可以換成簡易木偶，或載入你自己的 `.glb`（例如從 Mixamo 下載的角色）。MediaPipe 的關節會換算成骨骼旋轉來驅動模型，見下方〈骨骼對應表〉。
+- **解剖人偶（預設）**：專業的人體基礎網格（MakeHuman，CC0），有男、女、男（肥胖）、女（肥胖）四種體型，肌肉、手、腳、臉部結構都正確，關節使用平滑蒙皮權重，彎曲時自然不破面。可在設定的「人偶模型」切換，也可以換成簡易木偶，或載入你自己的 `.glb`（例如從 Mixamo 下載的角色）。MediaPipe 的關節會換算成骨骼旋轉來驅動模型，見下方〈骨骼對應表〉。
 - **比例預設**：寫實男性、寫實女性（7.5 頭身）、英雄（8 頭身）、Q 版（3 頭身）。骨長固定，不會因偵測誤差變形。
 - **手指偵測**：每隻手 5 根手指、每指 3 節，跟著你的手勢彎曲。手靠近鏡頭特寫時只更新手指。
 - **視野面板**：透視強度 0–100（0 接近正交、100 超廣角，附等效焦距）、俯瞰／仰視／正面／背面／左側／右側、儲存鏡頭視角、對焦到頭／手／腳等部位。
@@ -86,7 +86,7 @@ MediaPipe 編號：0 鼻、7/8 左右耳、11/12 左右肩、13/14 肘、15/16 �
 
 - 從 Mixamo 下載角色時選 **FBX Binary、T-pose**，再用 Blender 匯出成 glTF Binary（.glb）。勾選 Skinning，Transform 用 +Y Up。
 - 至少需要 Hips、Spine、Neck、Head、Left/RightArm、ForeArm、Hand、UpLeg、Leg、Foot。沒有手指骨骼時手指不會動。
-- 內建的 `models/mannequin.glb`（男）和 `models/mannequin-female.glb`（女）是用 `npm install && npm run fetch:makehuman && npm run build:glb` 產生的（`tools/build-mannequin-glb.mjs`）。腳本會把 MakeHuman 的 163 根骨骼合併成 52 根 Mixamo 骨骼（權重一起合併），並套用性別、肌肉、理想比例的體型 targets。
+- 內建的 `models/mannequin.glb`（男）和 `models/mannequin-female.glb`（女）是用 `npm install && npm run fetch:makehuman && npm run build:glb` 產生的（`tools/build-mannequin-glb.mjs`）。腳本會把 MakeHuman 的 163 根骨骼合併成 52 根 Mixamo 骨骼（權重一起合併），並套用性別、肌肉、體重、理想比例的體型 targets。
 
 ## 技術
 - 純前端靜態網頁，不需要建置步驟。
@@ -103,6 +103,7 @@ js/editor.js        手動調整姿勢（關節圓圈、扭轉、復原）
 js/gltf-mannequin.js 骨架人偶（GLTFLoader 載入、MediaPipe → Mixamo 骨骼對應）
 models/mannequin.glb 解剖人偶（男）
 models/mannequin-female.glb 解剖人偶（女）
+models/mannequin-*-heavy.glb 解剖人偶（肥胖）
 tools/build-mannequin-glb.mjs 由 MakeHuman 資料產生人偶 GLB 的腳本
 tools/fetch-makehuman.sh 下載 MakeHuman 原始資料（CC0）
 ```

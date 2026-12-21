@@ -10,7 +10,8 @@ get rigs/default.mhskel "$DIR/default.mhskel"
 get rigs/default_weights.mhw "$DIR/default_weights.mhw"
 M=targets/macrodetails
 for t in caucasian-male-young caucasian-female-young \
-         universal-male-young-maxmuscle-averageweight universal-female-young-maxmuscle-averageweight; do
+         universal-male-young-maxmuscle-averageweight universal-female-young-maxmuscle-averageweight \
+         universal-{male,female}-young-{averagemuscle,minmuscle}-maxweight; do
   get "$M/$t.target" "$DIR/targets/$t.target"
 done
 for g in male female; do
